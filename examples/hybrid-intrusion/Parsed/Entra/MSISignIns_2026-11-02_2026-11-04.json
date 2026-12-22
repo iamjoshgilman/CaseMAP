@@ -1,0 +1,46 @@
+[
+  {
+    "id": "5e5e5e5e-0000-4000-8000-000000000039",
+    "createdDateTime": "2026-11-03T06:15:33Z",
+    "userDisplayName": null,
+    "userPrincipalName": null,
+    "userId": null,
+    "appId": "bbbbbbbb-0000-4000-8000-000000000002",
+    "appDisplayName": "vm-ops-01",
+    "ipAddress": "10.20.0.4",
+    "correlationId": "5e5e5e5e-0000-4000-8000-000000000040",
+    "conditionalAccessStatus": "notApplied",
+    "isInteractive": false,
+    "resourceDisplayName": "Azure Key Vault",
+    "resourceId": "cfa8b339-82a2-471a-a3c9-0fc0be7a4093",
+    "resourceTenantId": "11111111-2222-3333-4444-555555555555",
+    "homeTenantId": null,
+    "servicePrincipalId": "cccccccc-0000-4000-8000-000000000002",
+    "servicePrincipalName": "vm-ops-01",
+    "signInEventTypes": [
+      "managedIdentity"
+    ],
+    "status": {
+      "errorCode": 0,
+      "failureReason": "Other.",
+      "additionalDetails": null
+    },
+    "deviceDetail": {
+      "deviceId": "",
+      "displayName": "",
+      "operatingSystem": "",
+      "browser": ""
+    },
+    "location": {
+      "city": "Columbus",
+      "state": "Ohio",
+      "countryOrRegion": "US",
+      "geoCoordinates": {
+        "altitude": null,
+        "latitude": 39.96,
+        "longitude": -83.0
+      }
+    },
+    "autonomousSystemNumber": 64510
+  }
+]

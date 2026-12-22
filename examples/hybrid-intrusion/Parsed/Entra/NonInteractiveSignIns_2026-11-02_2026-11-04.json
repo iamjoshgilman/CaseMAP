@@ -1,0 +1,102 @@
+[
+  {
+    "id": "5e5e5e5e-0000-4000-8000-000000000035",
+    "createdDateTime": "2026-11-02T17:30:12Z",
+    "userDisplayName": "John Smith",
+    "userPrincipalName": "jsmith@example.com",
+    "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+    "appId": "9199bf20-a13f-4107-85dc-02114787ef48",
+    "appDisplayName": "One Outlook Web",
+    "ipAddress": "198.51.100.20",
+    "clientAppUsed": "Browser",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/131.0",
+    "correlationId": "5e5e5e5e-0000-4000-8000-000000000036",
+    "conditionalAccessStatus": "success",
+    "isInteractive": false,
+    "resourceDisplayName": "Office 365 Exchange Online",
+    "resourceId": "00000002-0000-0ff1-ce00-000000000000",
+    "resourceTenantId": "11111111-2222-3333-4444-555555555555",
+    "homeTenantId": "11111111-2222-3333-4444-555555555555",
+    "servicePrincipalId": "",
+    "servicePrincipalName": "",
+    "userType": "member",
+    "signInEventTypes": [
+      "nonInteractiveUser"
+    ],
+    "status": {
+      "errorCode": 0,
+      "failureReason": "Other.",
+      "additionalDetails": null
+    },
+    "deviceDetail": {
+      "deviceId": "dddddddd-0000-4000-8000-000000000001",
+      "displayName": "LT-JSMITH",
+      "operatingSystem": "Windows10",
+      "browser": "Edge 131.0.0",
+      "isCompliant": true,
+      "isManaged": true,
+      "trustType": "Hybrid Azure AD joined"
+    },
+    "location": {
+      "city": "Columbus",
+      "state": "Ohio",
+      "countryOrRegion": "US",
+      "geoCoordinates": {
+        "altitude": null,
+        "latitude": 39.96,
+        "longitude": -83.0
+      }
+    },
+    "autonomousSystemNumber": 64501
+  },
+  {
+    "id": "5e5e5e5e-0000-4000-8000-000000000041",
+    "createdDateTime": "2026-11-04T09:12:30Z",
+    "userDisplayName": "Kim Lee",
+    "userPrincipalName": "KLee@example.com",
+    "userId": "aaaaaaaa-0000-4000-8000-000000000006",
+    "appId": "1fec8e78-bce4-4aaf-ab1b-5451cc387264",
+    "appDisplayName": "Microsoft Teams",
+    "ipAddress": "198.51.100.20",
+    "clientAppUsed": "Mobile Apps and Desktop clients",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Teams/24295.605.3225.8804",
+    "correlationId": "5e5e5e5e-0000-4000-8000-000000000042",
+    "conditionalAccessStatus": "success",
+    "isInteractive": false,
+    "resourceDisplayName": "Microsoft Teams Services",
+    "resourceId": "cc15fd57-2c6c-4117-a88c-83b1d56b4bbe",
+    "resourceTenantId": "11111111-2222-3333-4444-555555555555",
+    "homeTenantId": "11111111-2222-3333-4444-555555555555",
+    "servicePrincipalId": "",
+    "servicePrincipalName": "",
+    "userType": "member",
+    "signInEventTypes": [
+      "nonInteractiveUser"
+    ],
+    "status": {
+      "errorCode": 0,
+      "failureReason": "Other.",
+      "additionalDetails": null
+    },
+    "deviceDetail": {
+      "deviceId": "",
+      "displayName": "",
+      "operatingSystem": "Windows10",
+      "browser": "",
+      "isCompliant": false,
+      "isManaged": false,
+      "trustType": ""
+    },
+    "location": {
+      "city": "Columbus",
+      "state": "Ohio",
+      "countryOrRegion": "US",
+      "geoCoordinates": {
+        "altitude": null,
+        "latitude": 39.96,
+        "longitude": -83.0
+      }
+    },
+    "autonomousSystemNumber": 64501
+  }
+]

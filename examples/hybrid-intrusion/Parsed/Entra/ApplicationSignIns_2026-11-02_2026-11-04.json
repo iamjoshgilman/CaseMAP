@@ -1,0 +1,46 @@
+[
+  {
+    "id": "5e5e5e5e-0000-4000-8000-000000000037",
+    "createdDateTime": "2026-11-03T02:00:04Z",
+    "userDisplayName": null,
+    "userPrincipalName": null,
+    "userId": null,
+    "appId": "bbbbbbbb-0000-4000-8000-000000000001",
+    "appDisplayName": "backup-automation",
+    "ipAddress": "198.51.100.40",
+    "correlationId": "5e5e5e5e-0000-4000-8000-000000000038",
+    "conditionalAccessStatus": "notApplied",
+    "isInteractive": false,
+    "resourceDisplayName": "Microsoft Graph",
+    "resourceId": "00000003-0000-0000-c000-000000000000",
+    "resourceTenantId": "11111111-2222-3333-4444-555555555555",
+    "homeTenantId": null,
+    "servicePrincipalId": "cccccccc-0000-4000-8000-000000000001",
+    "servicePrincipalName": "backup-automation",
+    "signInEventTypes": [
+      "servicePrincipal"
+    ],
+    "status": {
+      "errorCode": 0,
+      "failureReason": "Other.",
+      "additionalDetails": null
+    },
+    "deviceDetail": {
+      "deviceId": "",
+      "displayName": "",
+      "operatingSystem": "",
+      "browser": ""
+    },
+    "location": {
+      "city": "Columbus",
+      "state": "Ohio",
+      "countryOrRegion": "US",
+      "geoCoordinates": {
+        "altitude": null,
+        "latitude": 39.96,
+        "longitude": -83.0
+      }
+    },
+    "autonomousSystemNumber": 64510
+  }
+]

@@ -1,0 +1,11 @@
+RecordNumber,TimeCreated,EventId,Computer,Channel,MapDescription,UserName,RemoteHost,PayloadData1,PayloadData2
+412007,2026-11-03 14:31:55.2210000,4624,DC01.corp.example.com,Security,Successful logon,CORP\jsmith,WS01 (10.10.1.31),Target: CORP\jsmith,LogonType 10
+1931,2026-11-03 14:31:57.0040000,21,DC01.corp.example.com,Microsoft-Windows-TerminalServices-LocalSessionManager/Operational,Session logon succeeded,CORP\jsmith,10.10.1.31,Session ID: 3,
+55210,2026-11-03 14:40:12.8800000,4104,DC01.corp.example.com,Microsoft-Windows-PowerShell/Operational,Script block logging,CORP\jsmith,-,"ScriptBlockText: Get-ADUser -Filter *
+| Select-Object SamAccountName",ScriptBlockId: 7d1c2a90-0000-4000-8000-000000000001
+412233,2026-11-03 15:47:03.6120000,4624,DC01.corp.example.com,Security,Successful logon,CORP\jsmith,WS01 (10.10.1.31),Target: CORP\jsmith,LogonType 10
+1935,2026-11-03 15:47:05.3370000,21,DC01.corp.example.com,Microsoft-Windows-TerminalServices-LocalSessionManager/Operational,Session logon succeeded,CORP\jsmith,10.10.1.31,Session ID: 4,
+412260,2026-11-03 15:52:30.0150000,4688,DC01.corp.example.com,Security,A new process has been created,CORP\jsmith,-,NewProcessName: C:\ProgramData\rc\rclone.exe,CommandLine: rclone.exe copy C:\Shares\Finance remote:bkp
+412101,2026-11-03 15:10:41.3300000,4624,DC01.corp.example.com,Security,Successful logon,CORP\jsmith,WS01 (10.10.1.31),Target: CORP\jsmith,LogonType 3
+3021,2026-11-03 15:10:42.0110000,7045,DC01.corp.example.com,System,A service was installed in the system,NT AUTHORITY\SYSTEM,-,ServiceName: PSEXESVC,ImagePath: %SystemRoot%\PSEXESVC.exe
+412190,2026-11-03 15:31:07.5560000,4698,DC01.corp.example.com,Security,A scheduled task was created,CORP\jsmith,-,TaskName: \Microsoft\Windows\Maint\bkp,"Command: C:\ProgramData\rc\rclone.exe copy C:\Shares\Finance remote:bkp"

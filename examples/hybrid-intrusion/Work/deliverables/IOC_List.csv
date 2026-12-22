@@ -1,0 +1,7 @@
+﻿Type,Indicator,Context,First Seen (UTC),Last Seen (UTC),Hosts,Evidence (file : row),Confidence,Action
+IPv4,203.0.113.45,Password spray source; then RDP into WS01,2026-11-03 13:20:05,2026-11-03 14:02:11,WS01,Entra\InteractiveSignIns_2026-11-02_2026-11-04.json : 5; Collection-WS01\Parsed\csv\EventLogs\WS01_EventLogs.csv : 4,confirmed,block
+Account,jsmith@example.com,Compromised by the spray; MFA prompt approved at 13:41,2026-11-03 13:41:52,2026-11-03 13:55:03,,Entra\InteractiveSignIns_2026-11-02_2026-11-04.json : 16,confirmed,disable account
+Account,CORP\jsmith,Same person's domain account; used for RDP to WS01 and DC01,2026-11-03 14:02:11,2026-11-03 15:52:30,WS01; DC01,Collection-WS01\Parsed\csv\EventLogs\WS01_EventLogs.csv : 4,confirmed,disable account
+SHA256,9f2c4b1e0a7d3c5e8b6a4f2d0c9e7b5a3f1d8c6e4b2a0f9d7c5e3b1a8f6d4c2e,rclone.exe dropped in C:\ProgramData\rc,2026-11-03 15:52:30,2026-11-03 15:52:30,DC01,Collection-DC01\Parsed\csv\EventLogs\DC01_EventLogs.csv : 6,likely,hunt
+Domain,drop.example.com,rclone remote (exfiltration destination),2026-11-03 15:52:30,2026-11-03 15:52:30,DC01,Collection-DC01\Parsed\csv\EventLogs\DC01_EventLogs.csv : 6,likely,block
+IPv4,198.51.100.99,The client reports a second VPN source; not in the evidence so far,,,,comms: client call 2026-11-04 10:00 UTC,reported,monitor

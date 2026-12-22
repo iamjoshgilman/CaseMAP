@@ -1,0 +1,4 @@
+﻿Group,Name,Note
+John Smith,CORP\jsmith,"Domain account; the client's HR roster gives John Smith both accounts"
+John Smith,jsmith@example.com,Entra account (synced from CORP)
+John Smith,CORP\adm-jsmith,"His admin account per the client; no logon in the evidence so far"

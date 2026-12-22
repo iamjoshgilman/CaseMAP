@@ -1,0 +1,6 @@
+RecordNumber,TimeCreated,EventId,Computer,Channel,MapDescription,UserName,RemoteHost,PayloadData1,PayloadData2
+88101,2026-11-03 13:41:17.5520000,4624,WS01.corp.example.com,Security,Successful logon,NT AUTHORITY\SYSTEM,-,Target: NT AUTHORITY\SYSTEM,LogonType 5
+88140,2026-11-03 13:58:02.1180000,4625,WS01.corp.example.com,Security,Failed logon,CORP\administrator,- (203.0.113.45),Target: CORP\administrator,LogonType 10
+88141,2026-11-03 13:58:09.4410000,4625,WS01.corp.example.com,Security,Failed logon,CORP\administrator,- (203.0.113.45),Target: CORP\administrator,LogonType 10
+88152,2026-11-03 14:02:11.7030000,4624,WS01.corp.example.com,Security,Successful logon,CORP\jsmith,- (203.0.113.45),Target: CORP\jsmith,LogonType 10
+88190,2026-11-03 14:29:48.0090000,4634,WS01.corp.example.com,Security,An account was logged off,CORP\jsmith,-,Target: CORP\jsmith,LogonType 10
