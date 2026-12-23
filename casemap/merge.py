@@ -66,26 +66,25 @@ def read_aliases(pick):
     if pick is None:
         return None
     path, rel = pick.path, pick.rel
-    with open(path, "r", encoding="utf-8-sig", newline="") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        if header is None:
-            raise AliasError(f"{rel} is empty: it needs the header {','.join(COLUMNS)}")
-        header = pick.header([h.strip() for h in header])
-        missing = [c for c in REQUIRED if c not in header]
-        unknown = [h for h in header if h not in COLUMNS]
-        doubled = sorted({h for h in header if header.count(h) > 1})
-        if missing or unknown or doubled:
-            problems = [f"missing {', '.join(missing)}" if missing else "",
-                        f"unknown {', '.join(unknown)}" if unknown else "",
-                        f"repeated {', '.join(doubled)}" if doubled else ""]
-            raise AliasError(f"{rel} columns: {'; '.join(p for p in problems if p)} "
-                             f"(the columns are {', '.join(COLUMNS)}; {COL_NOTE} is optional)")
-        gi, ni = header.index(COL_GROUP), header.index(COL_NAME)
-        rows = []
-        for row, values in enumerate(reader, 1):
-            cell = lambda i: values[i].strip() if i < len(values) else ""  # noqa: E731
-            rows.append((row, cell(gi), cell(ni)))
+    reader = pick.reader()
+    header = next(reader, None)
+    if header is None:
+        raise AliasError(f"{rel} is empty: it needs the header {','.join(COLUMNS)}")
+    header = pick.header([h.strip() for h in header])
+    missing = [c for c in REQUIRED if c not in header]
+    unknown = [h for h in header if h not in COLUMNS]
+    doubled = sorted({h for h in header if header.count(h) > 1})
+    if missing or unknown or doubled:
+        problems = [f"missing {', '.join(missing)}" if missing else "",
+                    f"unknown {', '.join(unknown)}" if unknown else "",
+                    f"repeated {', '.join(doubled)}" if doubled else ""]
+        raise AliasError(f"{rel} columns: {'; '.join(p for p in problems if p)} "
+                         f"(the columns are {', '.join(COLUMNS)}; {COL_NOTE} is optional)")
+    gi, ni = header.index(COL_GROUP), header.index(COL_NAME)
+    rows = []
+    for row, values in enumerate(reader, 1):
+        cell = lambda i: values[i].strip() if i < len(values) else ""  # noqa: E731
+        rows.append((row, cell(gi), cell(ni)))
     return rows
 
 

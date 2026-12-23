@@ -562,12 +562,17 @@ body.no-panel #panel { transform: translateX(24px) scale(.98); opacity: 0; point
 .evs .m { color: var(--text-3); font-family: var(--sans); font-size: 12px; white-space: nowrap; }
 #panel-body.still > * { animation: none; }
 .more-rows { margin: 6px 0 0; }
+p.cite-page { margin: 2px 0 8px; }
+.nrow p.cite-page, .compromise-sec p.cite-page { margin-top: 10px; }
+.cite-page-act { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; }
+.cite-page-act .more-rows { margin: 0; }
+.nrow .cite-page, .nrow .cite-page-act, .nrow > .more-rows { grid-column: 1 / -1; justify-self: start; }
 .day { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--text-4); padding: 12px 10px 4px; font-family: var(--mono); position: sticky; top: 0; background: #1a1a1a; z-index: 2; } /* opaque: rows pass under it unseen */
 .nav { display: flex; align-items: center; gap: 6px; }
 .nav .pos { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; min-width: 44px; text-align: center; }
 .sel-sec { border-bottom: 1px solid var(--hair); padding-bottom: 12px; }
 .cite { padding: 8px 10px; border-radius: 12px; margin: 0 -10px; display: flex; gap: 10px; }
-.cite .n { font-family: var(--mono); font-size: 11px; color: var(--text-4); min-width: 16px; text-align: right; padding-top: 2px; }
+.cite .n { font-family: var(--mono); font-size: 11px; color: var(--text-4); min-width: var(--cite-n, 16px); text-align: right; padding-top: 2px; }
 .cite .rt { flex: 1; min-width: 0; }
 .cite .tool { font-size: 13.5px; color: var(--text); }
 .cite .file { font-family: var(--mono); font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -604,7 +609,8 @@ details.more .sec { padding-top: 0; }
 .nrow .cite { grid-column: 1 / -1; margin: 4px -10px 0; }
 .nrow .cite .tool { font-size: 12px; font-weight: 500; color: var(--text-2); }
 /* a citation: tool and actions on the first line, then the file and its row, then the folder, each the full width */
-.cite { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 1px 10px; align-items: center; }
+/* its number's column is 16px, or as wide as the digits of a list of 100 or more (--cite-n, from citeCol) */
+.cite { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 1px 10px; align-items: center; }
 .cite .n { grid-column: 1; grid-row: 1 / span 3; align-self: start; }
 .cite .rt { display: contents; }
 .cite .tool { grid-column: 2; grid-row: 1; min-width: 0; }
@@ -644,6 +650,8 @@ details.more .sec { padding-top: 0; }
 #tour[hidden] { display: none; }
 #tour .tk { font-size: 12px; color: var(--text-3); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
 #tour .tk i { width: 3px; height: 3px; border-radius: 50%; background: var(--text-4); }
+#tour .sw-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0 10px; padding-right: 12px; color: var(--text-3); font-size: 12px; line-height: 1.45; }
+#tour .sw-scope .btn { height: 28px; font-size: 12px; padding: 0 10px; }
 #tour .tt { font-size: 16px; font-weight: 600; letter-spacing: -.01em; line-height: 1.35; padding-right: 22px; overflow-wrap: anywhere; }
 #tour .tn { color: var(--text-2); line-height: 1.55; margin-top: 6px; font-size: 13.5px; }
 #tour .tf { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
@@ -871,6 +879,21 @@ function reveal(s) { return String(s == null ? "" : s).replace(INVISIBLE, functi
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
 function h(s) { return esc(reveal(s)); }
 function plural(n, w, ws) { return n + " " + (n === 1 ? w : (ws || w + "s")); }
+function grouped(n) {
+  var s = String(n), parts = [];
+  while (s.length > 3) { parts.unshift(s.slice(-3)); s = s.slice(0, -3); }
+  parts.unshift(s);
+  return parts.join(",");
+}
+// The builder's report line, from a source's incomplete field. Same words, so the panel and the report agree.
+function incompleteSentence(s) {
+  var d = s.incomplete, word = d.read === 1 ? "record" : "records";
+  // No record named: the array had already ended, so every record was read.
+  if (d.record === undefined) return s.file + ": " + grouped(d.read) + " " + word + " read, to the end of the array. The file is damaged after it (byte " +
+    grouped(d.byte) + " of " + grouped(d.size) + "), and nothing from there on was read.";
+  return s.file + ": damaged at record " + grouped(d.record) + " (byte " + grouped(d.byte) + " of " + grouped(d.size) + "): " +
+    grouped(d.read) + " " + word + " read, the rest of the file was not.";
+}
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 function cap(s) { s = String(s); return s.charAt(0).toUpperCase() + s.slice(1); }
 function el(tag, attrs, parent) {
@@ -1096,14 +1119,14 @@ function activity() {
     var v = drawn[e.id]; if (!v) return;
     if (e.occurrences && e.occurrences.length) {
       CaseMapTime.occurrencesInRange(e, r.from, r.to, state.hops ? foldedOcc[e.id] : null, state.phase).forEach(function (i) {
-        list.push({ time: e.occurrences[i].time, edge: e, order: ei, phase: e.occurrences[i].phase || "" });
+        list.push({ time: e.occurrences[i].time, edge: e, order: ei, index: i, phase: e.occurrences[i].phase || "" });
       });
     } else list.push({ time: v.first, edge: e, order: ei });
   });
   if (state.hops) (map.hops || []).forEach(function (hp, hi) {
     if (!drawn[hp.id]) return;
     CaseMapTime.occurrencesInRange(hp, r.from, r.to, null, state.phase).forEach(function (i) {
-      list.push({ time: hp.occurrences[i].time, edge: hp, order: map.edges.length + hi, hop: true, phase: hp.occurrences[i].phase || "" });
+      list.push({ time: hp.occurrences[i].time, edge: hp, order: map.edges.length + hi, hop: true, index: i, phase: hp.occurrences[i].phase || "" });
     });
   });
   list.sort(function (a, b) { return a.time < b.time ? -1 : a.time > b.time ? 1 : a.order - b.order; });
@@ -1448,10 +1471,10 @@ function compromiseSection(n) {
     if (s.kind === "host_scope") html += listCite("Host Scope", s.cite.file, s.cite.row, 1);
     else ["state", "first", "last"].forEach(function (end) {
       html += '<h4 style="margin-top:12px">' + cap(end) + (end === "state" ? "" : " Seen") + ' citations</h4>';
-      s[end + "_rows"].forEach(function (row, i) { html += listCite("Master Timeline", s.file, row, i + 1); });
-      s[end + "_citations"].forEach(function (cite, i) {
-        html += citeHTML(cite, i + 1, 'data-copy data-copy-file="' + esc(cite.file) + '"');
-      });
+      var key = "compromise:" + s.kind + ":" + end;
+      html += citePages(s[end + "_rows"].map(function (row) { return { file: s.file, row: row }; }), key + ":rows", -1, function (c, k, total) {
+        return listCite("Master Timeline", c.file, c.row, k + 1, total);
+      }) + sourceRows(s[end + "_citations"], key);
     });
     html += "</div>";
   });
@@ -1527,9 +1550,9 @@ var TENANT_VIA = {
   apps: "the one tenant of the apps it signs in to", accounts: "the one tenant of the accounts it signs in as"
 };
 // A row of one of the case's lists, drawn like a citation: its file and row, the folder muted, expand and copy.
-function listCite(tool, file, row, k) {
+function listCite(tool, file, row, k, total) {
   var parts = splitPath(file);
-  return '<div class="cite" title="' + h(file + " : " + row) + '"><span class="n">' + k + '</span><div class="rt">' +
+  return '<div class="cite"' + citeCol(total) + ' title="' + h(file + " : " + row) + '"><span class="n">' + k + '</span><div class="rt">' +
     '<div class="tool">' + h(tool) + "</div>" +
     '<div class="file">' + h(parts[1]) + ' <span class="rowno">· row ' + esc(row) + "</span></div>" +
     (parts[0] ? '<div class="dir"><span class="s">' + h(shortDir(parts[0])) + '</span><span class="f">' + pathHTML(parts[0]) + "</span></div>" : "") + "</div>" +
@@ -3120,6 +3143,7 @@ function skippedLine() {
   return ' · <span class="warn" title="' + h("Not drawn: " + detail) + '">' + plural(map.skipped.total, "row") + " skipped</span>";
 }
 function renderPanel() {
+  if (!citeKeep) { citeWin = Object.create(null); citeCopy = Object.create(null); }
   var sel = state.selected, html;
   var prevKey = panelBody.getAttribute("data-key"), key = JSON.stringify(sel || null);
   if (sel && sel.edge && edgeById[sel.edge]) html = edgePanel(edgeById[sel.edge]);
@@ -3222,6 +3246,31 @@ function renderPanel() {
       if (c) copyText(c.file, b);
     });
   });
+  panelBody.querySelectorAll("[data-more-cites]").forEach(function (r) {
+    r.addEventListener("click", function () {
+      var w = citeWin[r.getAttribute("data-more-cites")];
+      if (w) w.limit += ACT_PAGE;
+      citeKeep = true;
+      renderPanel();
+    });
+  });
+  panelBody.querySelectorAll("[data-earlier-cites]").forEach(function (r) {
+    r.addEventListener("click", function () {
+      var w = citeWin[r.getAttribute("data-earlier-cites")];
+      if (w) w.from = Math.max(0, w.from - ACT_PAGE);
+      citeKeep = true;
+      renderPanel();
+    });
+  });
+  panelBody.querySelectorAll("[data-copy-all]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var cites = citeCopy[b.getAttribute("data-copy-all")];
+      if (cites) copyText(citeCopyText(cites), b);
+    });
+  });
+  var onCite = panelBody.querySelector(".cite-on");
+  if (onCite && !citeKeep) onCite.scrollIntoView({ block: "nearest" });
+  citeKeep = false;
 }
 // Copy on the analyst's click, through the Clipboard API (nothing leaves the page); where the page may not use
 // it, a hidden field and the browser's copy command.
@@ -3568,7 +3617,7 @@ function pathStepHTML(s, i, day, hidden) {
   return '<li class="pst' + (hidden ? " hid" : "") + '"><span class="pn">' + (i + 1) + '</span><div class="pb">' +
     '<div class="pw"><span class="time">' + esc(shortTime(s.time, day)) + "</span><b>" + h(stepWhat(s)) + "</b>" + (l.result !== "success" ? '<span class="pr">' + h(l.result) + "</span>" : "") + "</div>" +
     '<div class="pe"><button class="lnk" data-pframe="' + i + '" title="Show this step on the map">' + h(label(s.from)) + ' <span class="arrow">→</span> ' + h(label(s.to)) + "</button></div>" + tags + "</div>" +
-    '<div class="pc">' + citationRows(l, occ.cites) + "</div></li>";
+    '<div class="pc">' + citationRows(l, occ.cites, -1, l.id + "#" + s.index) + "</div></li>";
 }
 function pathPanel(p) {
   var ans = state.pathAns || pathQuery(p), r = ans.route, drawnRoute = pathRoute(ans, p), from = label(p.from), to = label(p.to);
@@ -3745,7 +3794,7 @@ function rowPanel(sel) {
     (r.account ? '<button class="btn soft" data-node="' + esc(r.account) + '">Account</button>' : "") + ACT_NAVROW + actNav(list, at) + "</div>";
   var inner = ACT_CLOSE + rowNote(a) + sub + nav +
     '<h3 style="margin-top:16px">Citations <span class="c">' + cites.length + "</span></h3>" +
-    cites.map(function (c, k) { return citeHTML(c, k + 1, 'data-copy data-copy-file="' + esc(c.file) + '"'); }).join("");
+    sourceRows(cites, "row:" + r.row);
   return activityPanel(at, inner);
 }
 // A row the map skipped, opened under its row: the findings that cite it, its Detail as written, why it isn't
@@ -3796,9 +3845,10 @@ function litWords(lit) {
   if (lit.hops.length) parts.push(plural(lit.hops.length, "hop"));
   return parts.join(" and ");
 }
-// cur and detail: a selected event of the list, its details opened under its row (edgePanel, hopPanel)
-function activityPanel(cur, detail) {
-  var list = activity();
+// cur and detail: a selected event of the list, its details opened under its row (edgePanel, hopPanel).
+// list: the activity already built for this panel, so opening an edge does not build it a second time.
+function activityPanel(cur, detail, list) {
+  if (!list) list = activity();
   var read = map.sources.reduce(function (n, s) { return n + s.rows; }, 0);
   var ipNote = ipLit ? '<p class="sub" style="margin-top:6px;color:var(--text-2)">' + h(label(ipFilter.value)) + ": " +
     (ipLitCount() ? litWords(ipLit) + " lit by its records in this range" : "none of its records are in view in this range") + "</p>" : "";
@@ -3846,8 +3896,11 @@ function caseDetails() {
   }
   inner += listsDetails();
   inner += sec("<h3>Sources <span class=\"c\">" + map.sources.length + '</span></h3><ul class="list">' + map.sources.map(function (s) {
-    return '<li class="row"><div class="rt"><div class="rn">' + h(s.adapter) + '</div><div class="rd" title="' + h(s.file) + '">' + h(s.file) + '</div></div><span class="rc">' + plural(s.rows, "input row") + "</span></li>";
-  }).join("") + "</ul>");
+    var note = s.incomplete ? incompleteSentence(s) : "";
+    return '<li class="row"' + (note ? ' title="' + h(note) + '"' : "") + '><div class="rt"><div class="rn">' + h(s.adapter) + '</div><div class="rd" title="' + h(s.file) + '">' + h(s.file) + '</div></div><span class="rc">' + plural(s.rows, "input row") + (note ? " · incomplete" : "") + "</span></li>";
+  }).join("") + "</ul>" + map.sources.filter(function (s) { return s.incomplete; }).map(function (s) {
+    return '<p class="hint">' + h(incompleteSentence(s)) + "</p>";
+  }).join(""));
   inner += inputsDetails();
   if (map.skipped.total) {
     inner += sec("<h3>Skipped rows <span class=\"c\">" + map.skipped.total + '</span></h3><p class="hint">Not drawn, because a value the map needs was missing or unreadable: ' +
@@ -3896,9 +3949,9 @@ function shortDir(dir) {
 function pathHTML(p) { return reveal(p).split(/(?<=[\\\/])/).map(esc).join("<wbr>"); }
 // One citation: n is its number in the list, copyAttrs the copy button's data attributes. Its row button shows
 // the row's values as the file holds them (rowValuesHTML), under the citation.
-function citeHTML(c, n, copyAttrs) {
+function citeHTML(c, n, copyAttrs, total) {
   var parts = splitPath(c.file), full = c.file + " : " + c.row;
-  return '<div class="cite" title="' + h(full) + '" data-cfile="' + esc(c.file) + '" data-crow="' + esc(c.row) + '"><span class="n">' + n + '</span><div class="rt">' +
+  return '<div class="cite"' + citeCol(total) + ' title="' + h(full) + '" data-cfile="' + esc(c.file) + '" data-crow="' + esc(c.row) + '"><span class="n">' + n + '</span><div class="rt">' +
     (c.tool ? '<div class="tool">' + h(c.tool) + "</div>" : "") +
     '<div class="file split"><span class="fname">' + h(parts[1]) + '</span><span class="rowno">· row ' + esc(c.row) + "</span></div>" +
     (parts[0] ? '<div class="dir"><span class="s">' + h(shortDir(parts[0])) + '</span><span class="f">' + pathHTML(parts[0]) + "</span></div>" : "") + "</div>" +
@@ -3906,8 +3959,84 @@ function citeHTML(c, n, copyAttrs) {
     (parts[0] ? '<button data-expand aria-expanded="false" title="Show the whole path" aria-label="Show the whole path">' + iconI("expand") + "</button>" : "") +
     "<button " + copyAttrs + ' title="Copy the path" aria-label="Copy the path">' + iconI("copy") + "</button></div></div>";
 }
-function citationRows(e, cites) {
-  return cites.map(function (i, k) { return citeHTML(e.citations[i], k + 1, 'data-copy="' + i + '" data-copy-edge="' + esc(e.id) + '"'); }).join("");
+// Which slice of a citation list to draw. length is how many the list names. focus is one citation that
+// must be on screen, or a value outside the list when none is. held is a window already open ({from, limit}),
+// or null. page is how many a fresh page holds. A list that fits on one page is the whole list. [from, to)
+// is what is drawn; earlier and more are how many sit off either end.
+function citeSlice(length, focus, held, page) {
+  var n = length < 0 ? 0 : length | 0;
+  var size = page < 1 ? 1 : page | 0;
+  if (n <= size) return { from: 0, to: n, length: n, shown: n, paged: false, earlier: 0, more: 0 };
+  var focusOk = typeof focus === "number" && focus >= 0 && focus < n && focus === (focus | 0);
+  var from = 0, limit = size;
+  if (held && typeof held.from === "number" && typeof held.limit === "number" && held.limit > 0) {
+    from = held.from < 0 ? 0 : held.from | 0;
+    if (from >= n) from = Math.floor((n - 1) / size) * size;
+    limit = held.limit | 0;
+    if (focusOk && (focus < from || focus >= from + limit)) {
+      from = Math.floor(focus / size) * size;
+      limit = size;
+    }
+  } else if (focusOk) {
+    from = Math.floor(focus / size) * size;
+    limit = size;
+  }
+  var to = from + limit;
+  if (to > n) to = n;
+  var shown = to - from;
+  return { from: from, to: to, length: n, shown: shown, paged: true, earlier: from, more: n - to };
+}
+// Every citation in the list, one "file : row" per line, in the list's order. The whole list, not the page on screen.
+function citeCopyText(cites) { return cites.map(function (c) { return c.file + " : " + c.row; }).join("\n"); }
+// The number column of a list of 100 or more is as wide as its last number, on every page, so the rows line up.
+function citeCol(total) { return total > 99 ? ' style="--cite-n:' + String(total).length + 'ch"' : ""; }
+// Windows the analyst has opened, kept for the one redraw a Show more or Show earlier causes. Any other
+// redraw starts again at the first page, or at the page that holds the event being opened.
+var citeWin = Object.create(null), citeCopy = Object.create(null), citeKeep = false;
+// The place, in cites, of the open activity row's first citation. -1 when that row isn't this line's.
+function citeFocusAt(edge, list, at, cites) {
+  if (at < 0 || !list[at] || !list[at].edge || list[at].edge.id !== edge.id) return -1;
+  var a = list[at], occIndex = typeof a.index === "number" ? a.index : -1;
+  if (occIndex < 0 && a.tl && a.tl.occurrences) {
+    for (var i = 0; i < a.tl.occurrences.length; i++) {
+      var ref = a.tl.occurrences[i];
+      if (a.hop) {
+        var fh = hopOfOcc[ref.edge + "#" + ref.index];
+        if (fh && fh.hop && fh.hop.id === edge.id) { occIndex = fh.index; break; }
+      } else if (ref.edge === edge.id) { occIndex = ref.index; break; }
+    }
+  }
+  if (occIndex < 0 || !edge.occurrences || !edge.occurrences[occIndex]) return -1;
+  return cites.indexOf(edge.occurrences[occIndex].cites[0]);
+}
+// Any list of citations ({file, row, ...}), a page at a time. key names the list, so each list of a panel keeps its own
+// page; focus is a place in the list that must be on screen, or -1; draw(cite, place, total) is one row's HTML.
+function citePages(cites, key, focus, draw) {
+  var total = cites.length, slice = citeSlice(total, citeKeep ? -1 : focus, citeWin[key] || null, ACT_PAGE);
+  if (!slice.paged) return cites.map(function (c, k) { return draw(c, k, total); }).join("");
+  // a short last page still pages by whole pages: Show earlier brings back a page, not one row
+  citeWin[key] = { from: slice.from, limit: Math.max(slice.shown, ACT_PAGE) };
+  citeCopy[key] = cites;
+  var html = '<p class="hint cite-page">Showing ' + (slice.from + 1) + "\u2013" + slice.to + " of " + slice.length + "</p>" +
+    '<div class="cite-page-act"><button class="btn soft" data-copy-all="' + esc(key) + '">Copy all</button>' +
+    (slice.earlier ? '<button class="btn soft more-rows" data-earlier-cites="' + esc(key) + '">Show ' + Math.min(ACT_PAGE, slice.earlier) + " earlier of " + slice.earlier + "</button>" : "") +
+    "</div>";
+  for (var k = slice.from; k < slice.to; k++) {
+    var row = draw(cites[k], k, total);
+    html += k === focus ? row.replace('class="cite"', 'class="cite cite-on"') : row;
+  }
+  if (slice.more) html += '<button class="btn soft more-rows" data-more-cites="' + esc(key) + '">Show ' + Math.min(ACT_PAGE, slice.more) + " more of " + slice.more + "</button>";
+  return html;
+}
+// An edge's or a hop's citations: cites are places in its own list.
+function citationRows(e, cites, focus, key) {
+  return citePages(cites.map(function (i) { return e.citations[i]; }), key || e.id, typeof focus === "number" ? focus : -1, function (c, k, total) {
+    return citeHTML(c, k + 1, 'data-copy="' + cites[k] + '" data-copy-edge="' + esc(e.id) + '"', total);
+  });
+}
+// Citations that belong to no edge: a listed row's, a compromise assessment's, an IP's network.
+function sourceRows(cites, key) {
+  return citePages(cites, key, -1, function (c, k, total) { return citeHTML(c, k + 1, 'data-copy data-copy-file="' + esc(c.file) + '"', total); });
 }
 
 // ---------- cited row contents ----------
@@ -3924,6 +4053,9 @@ function rowContent(file, row) { return Object.prototype.hasOwnProperty.call(con
 function fieldPair(f) { return [f.key, f.text, false, f.type === "string" ? "" : f.type]; }
 function rowValuesHTML(file, row) {
   var c = rowContent(file, row), cite = h(file + " : " + row);
+  if (!c && map.contents && map.contents.disabled) return '<div class="rowvals none"><p class="hint">Contents weren\'t carried in this build ' +
+    '(--no-contents). To include them, rebuild without --no-contents. Read this row in the cited file: ' +
+    '<span class="cref">' + cite + '</span></p></div>';
   if (!c) return '<div class="rowvals none"><p class="hint">This row isn\'t carried in the map: the map keeps the first ' +
     (map.contents ? map.contents.limits.per_edge : "few") + " rows of each edge within a size limit, and a file it couldn't read gives none. " +
     'It is in the cited file: <span class="cref">' + cite + "</span></p></div>";
@@ -3964,7 +4096,7 @@ function nodeRowsSection(id) {
     return head + '<li class="nrow" data-listed-row="' + esc(r.row) + '"><div class="nh"><span class="time">' + esc(r.time.slice(11)) + '</span><span class="ev">' + h(r.event || "(no event text)") + "</span></div>" +
       (r.detail ? '<div class="dt">' + h(r.detail) + "</div>" : "") +
       '<div class="who">' + h(who) + (who ? " · " : "") + "timeline row " + esc(r.row) + "</div>" +
-      r.citations.map(function (c, k) { return citeHTML(c, k + 1, 'data-copy data-copy-file="' + esc(c.file) + '"'); }).join("") + "</li>";
+      sourceRows(r.citations, "row:" + r.row) + "</li>";
   }).join("");
   return sec('<h3><span class="help" title="' + esc(ROWS_LISTED_HELP) + '">Timeline rows</span> <span class="c">' + (rows.length === all.length ? all.length : rows.length + " of " + all.length + " in the time range") + "</span></h3>" +
     '<ul class="list nrows">' + (items || '<li class="row"><span class="hint">None in the time range.</span></li>') + "</ul>");
@@ -4011,8 +4143,8 @@ function edgePanel(e) {
     // a count stays on one line with its word (no-break spaces); the line wraps only at the middot
     var counts = ((whole ? plural(e.count, "row") : v.count + " of " + plural(e.count, "row")) + " · " + (whole ? plural(e.citations.length, "citation") : v.cites.length + " of " + plural(e.citations.length, "citation"))).replace(/ (?!·)(?<!·)/g, "\u00a0");
     var inner = head + '<p class="sub">' + h(e.layer) + lineWords(e) + " · " + h(when(v.first, v.last)) + ' · <span class="help" title="' + h(ROWS_HELP) + '">' + esc(counts) + "</span>" + esc(hopNote) + "</p>" + nav +
-      '<h3 style="margin-top:16px"><span class="help" title="' + h(ROWS_HELP) + '">Citations</span> <span class="c">' + (whole ? e.citations.length : v.cites.length + " of " + e.citations.length) + "</span></h3>" + citationRows(e, v.cites);
-    if (at >= 0) return activityPanel(at, inner);
+      '<h3 style="margin-top:16px"><span class="help" title="' + h(ROWS_HELP) + '">Citations</span> <span class="c">' + (whole ? e.citations.length : v.cites.length + " of " + e.citations.length) + "</span></h3>" + citationRows(e, v.cites, citeFocusAt(e, list, at, v.cites));
+    if (at >= 0) return activityPanel(at, inner, list);
     html = sec(inner, "sel-sec");
   }
   // the edge isn't in the list (another filter, another range): its details above, then the list with its filter control
@@ -4070,10 +4202,10 @@ function hopPanel(hp) {
     (at >= 0 ? ACT_NAVROW + actNav(list, at) : "") + "</div>";
   var sub = '<p class="sub">' + h(hp.layer + " · " + hp.result) + lineWords(hp) + " · " + (v ? h(when(v.first, v.last)) + " · " + plural(v.count, "row") + (v.count === hp.count ? "" : " of " + hp.count) : "hidden by the current filters · " + plural(hp.count, "row")) +
     ". The logon's two edges, " + h(label(hp.from)) + " → " + h(label(hp.account)) + " → " + h(label(hp.to)) + ", drawn as one line while Hops is on.</p>";
-  var inner = head + sub + nav + (v ? '<h3 style="margin-top:16px">Citations <span class="c">' + (v.cites.length === hp.citations.length ? hp.citations.length : v.cites.length + " of " + hp.citations.length) + "</span></h3>" + citationRows(hp, v.cites) : "");
+  var inner = head + sub + nav + (v ? '<h3 style="margin-top:16px">Citations <span class="c">' + (v.cites.length === hp.citations.length ? hp.citations.length : v.cites.length + " of " + hp.citations.length) + "</span></h3>" + citationRows(hp, v.cites, citeFocusAt(hp, list, at, v.cites)) : "");
   var folds = '<h3>Edges it folds <span class="c">2</span></h3><ul class="list">' +
     hp.edges.map(function (id) { var e = edgeById[id]; return edgeRow(e, label(e.from) + " → " + label(e.to)); }).join("") + "</ul>";
-  if (at >= 0) return activityPanel(at, inner + '<div class="folds">' + folds + "</div>");
+  if (at >= 0) return activityPanel(at, inner + '<div class="folds">' + folds + "</div>", list);
   return sec(inner, "sel-sec") + sec(folds);
 }
 // An IP's network, from its own sign-in records (network.py): the ASNs and countries they give, each cited, and the
@@ -4088,7 +4220,7 @@ function networkSection(n) {
   var how = net.key ? (net.grouped ? "Drawn in the " + netLabel(net.key) + " group with the other addresses in its zone whose records give " + (net.key.indexOf("asn:") === 0 ? "it" : "this country and no single ASN") + "."
     : "No other address in its zone has " + netLabel(net.key) + ", so it is drawn as itself.")
     : (net.asn.length > 1 ? "Its records give more than one ASN" + (net.country.length > 1 ? " and more than one country" : "") + ", so it is drawn as written, in no network." : "Drawn as written, in no network.");
-  var cites = net.asn.concat(net.country).map(function (x, k) { return citeHTML(x.cite, k + 1, 'data-copy data-copy-file="' + esc(x.cite.file) + '"'); }).join("");
+  var cites = sourceRows(net.asn.concat(net.country).map(function (x) { return x.cite; }), "network");
   return sec("<h3>Network</h3>" + '<div class="zwhy netwhy">' + kv(rows) + '<p class="hint">' + h(how) + " From the case's sign-in records only; nothing is looked up.</p>" + cites + "</div>", "net-sec");
 }
 function nodePanel(id) {
@@ -4363,8 +4495,8 @@ function cardWish(card) {
   var cs = getComputedStyle(card);
   var pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
   var gap = parseFloat(getComputedStyle(foot).marginTop) || 0;
-  var tk = card.querySelector(".tk"), tt = card.querySelector(".tt");
-  var head = (tk ? tk.scrollHeight : 0) + (tt ? tt.scrollHeight : 0);
+  var tk = card.querySelector(".tk"), tt = card.querySelector(".tt"), scope = card.querySelector(".sw-scope");
+  var head = (tk ? tk.scrollHeight : 0) + (tt ? tt.scrollHeight : 0) + (scope ? scope.scrollHeight + 18 : 0);
   var footBox = layoutBox(foot);
   var footH = (footBox && footBox.h) || foot.scrollHeight || 0;
   return {
@@ -4687,7 +4819,13 @@ window.CaseMAP = {
 
 computeViews(); renderLegend(); renderTimeSlot(); renderPanel(); applySearch();
 if (!elk) { $("#empty").hidden = false; $("#empty").textContent = "The layout engine did not load."; return; }
-loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolbar(); layoutChrome.sig = ""; layoutChrome(); timings.ready = Math.round(performance.now()); emit("ready", {}); });
+// The first layout waits for the whole page: the scripts below (the tour, the story, saved views) set the link's groups
+// before it and listen for "ready" after it. The parser can pause between scripts for longer than a layout takes, and a
+// "ready" sent in that pause was missed: the link's view was never restored and the address never followed (#120).
+var parsed = new Promise(function (ok) {
+  if (document.readyState !== "loading") ok(); else document.addEventListener("DOMContentLoaded", function () { ok(); }, { once: true });
+});
+Promise.all([loadFonts(), parsed]).then(function () { return render(); }).then(function () { layoutToolbar.sig = ""; layoutToolbar(); layoutChrome.sig = ""; layoutChrome(); timings.ready = Math.round(performance.now()); emit("ready", {}); });
 })();
 </script>
 <script>
@@ -4695,7 +4833,7 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
    list of steps, each { kicker, title, note, select } where select is what to show ({node}, {edge}, {group}
    or null). A step may also carry html (a string or a function returning one, already escaped) shown under
    the note, after(card) to wire what html drew, and show() to do its own highlighting in place of select.
-   opts: { at: the step to open on, onEnd: called when the tour closes }. refresh() redraws the open step's
+   opts: { at: the step to open on, empty: a card when there are no steps, onEnd: called when the tour closes }. refresh() redraws the open step's
    card without moving the map. The story walk-through below builds on it. */
 (function () {
   "use strict";
@@ -4708,12 +4846,12 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
   function active() { return at >= 0; }
   function show(i, keepView) {
     at = i;
-    var s = steps[at], last = at === steps.length - 1, h = C.h;
+    var s = steps[at] || opts.empty, last = at >= steps.length - 1, h = C.h;
     var extra = typeof s.html === "function" ? s.html() : (s.html || "");
     card.innerHTML = '<button class="btn icon tx" data-x title="Close (Esc)" aria-label="Close">' + C.iconI("x") + "</button>" +
       '<div class="tour-body">' +
-      '<div class="tk"><span>' + h(name) + "</span><i></i><span>" + (at + 1) + " of " + steps.length + "</span>" + (s.kicker ? "<i></i><span>" + h(s.kicker) + "</span>" : "") + "</div>" +
-      '<div class="tt">' + h(s.title) + "</div>" + (s.note ? '<div class="tn">' + h(s.note) + "</div>" : "") + extra +
+      '<div class="tk"><span>' + h(name) + "</span><i></i><span>" + (steps.length ? at + 1 : 0) + " of " + steps.length + "</span>" + (s.kicker ? "<i></i><span>" + h(s.kicker) + "</span>" : "") + "</div>" +
+      (s.scope ? s.scope() : "") + '<div class="tt">' + h(s.title) + "</div>" + (s.note ? '<div class="tn">' + h(s.note) + "</div>" : "") + extra +
       "</div>" +
       // "N of M" above is the progress; Back keeps its place (disabled on the first step) so Next never moves.
       // The body scrolls; this row stays put, so a short window can't hide Next behind the key.
@@ -4750,6 +4888,7 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
     if (active()) { at = -1; card.hidden = true; if (opts.onEnd) opts.onEnd(); }
     steps = (list || []).filter(Boolean); name = title || "Walk-through"; opts = o || {};
     if (steps.length) show(Math.max(0, Math.min(opts.at || 0, steps.length - 1)));
+    else if (opts.empty) show(0);
   }
   window.addEventListener("keydown", function (ev) {
     if (!active()) return;
@@ -4764,7 +4903,9 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
 /* The story walk-through (#10). Its steps are the case's findings (casemap/1 `story`, from the Findings
    Tracker), in First Seen order, on the tour engine above. A step highlights the edges its supporting events'
    timeline rows made, with their end cards, in the selection's look, and fits them. A finding that reaches no
-   edge is a "not on the map" step: its text, and nothing highlighted. When the time range or the failures
+   edge is available in the full sequence as a "not on the map" step: its text, and nothing highlighted.
+   The default sequence takes only on_map findings, with the omitted count and a control for the full sequence.
+   Original indexes stay stable for the list and saved links. When the time range or the failures
    toggle hides a step's edges, the card says which and offers to reveal them; it never shows nothing in
    silence. Which occurrences show, and why one is hidden, is decided only by story.js (CaseMapStory), which
    is tested under node. Started from the panel's Story section, or with S. Read only: nothing is typed here. */
@@ -4785,7 +4926,7 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
     "host differs in case": "a timeline row has this time with the host in other capitals; not matched",
     "malformed": "not yyyy-MM-dd HH:mm:ss <Host>"
   };
-  var current = -1, mine = false, tookOver = false;
+  var current = -1, mine = false, tookOver = false, allFindings = false, walking = false;
   function plural(n, w) { return n + " " + (n === 1 ? w : w + "s"); }
   function status(s) { return S.status(s, edgeById, C.edgeView, times.length ? C.range() : null, !!(failures && failures.checked), C.filterMore()); }
 
@@ -4870,29 +5011,59 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
   }
 
   function tourSteps() {
-    return story.steps.map(function (s, i) {
+    return S.sequence(story, allFindings).map(function (i) {
+      var s = story.steps[i];
       var step = {
         kicker: s.finding, title: s.text,
+        scope: scopeHTML,
         html: function () { return stepHTML(s, step); },
-        after: function (card) { var b = card.querySelector("[data-reveal]"); if (b) b.onclick = function () { reveal(i); }; },
-        show: function () { var keep = keepNext; keepNext = false; current = i; highlight(i, true, keep); renderSlot(); }
+        after: function (card) { wireScope(card); var b = card.querySelector("[data-reveal]"); if (b) b.onclick = function () { reveal(i); }; },
+        show: function () { var keep = keepNext; keepNext = false; walking = true; current = i; highlight(i, true, keep); renderSlot(); }
       };
       return step;
     });
   }
   // o.keepFolds: the first step shown leaves collapsed groups collapsed (a saved view that names its folds)
   var keepNext = false;
+  function scopeHTML() {
+    var c = S.counts(story);
+    if (!c.notOnMap) return "";
+    return '<div class="sw-scope"><span>' + c.onMap + " of " + c.steps + ' findings are on the map</span>' +
+      '<button class="btn soft" data-story-set>' + (allFindings ? "On the map only" : "All findings") + "</button></div>";
+  }
+  function wireScope(card) {
+    var b = card.querySelector("[data-story-set]");
+    if (b) b.onclick = function () {
+      var i = current;
+      allFindings = !allFindings;
+      var indexes = S.sequence(story, allFindings);
+      if (indexes.indexOf(i) < 0) {
+        var later = indexes.filter(function (k) { return k > i; });
+        i = later.length ? later[0] : indexes[indexes.length - 1];
+      }
+      start(i);
+      var next = document.querySelector("#tour [data-story-set]"); if (next) next.focus();
+    };
+  }
   function start(i, o) {
     if (!story.steps.length) return;
+    // Applying a saved view starts afresh; a named off-map step always opens in the full sequence.
+    if (o || typeof i !== "number" || !walking || !C.tour.active()) allFindings = false;
+    if (typeof i === "number" && story.steps[i] && !story.steps[i].on_map) allFindings = true;
     keepNext = !!(o && o.keepFolds);
-    C.tour.start(tourSteps(), "Story", { at: i || 0, onEnd: function () { current = -1; stepMode(false); shown = null; shows += 1; renderSlot(); } });
+    var indexes = S.sequence(story, allFindings), at = typeof i === "number" ? indexes.indexOf(i) : 0;
+    C.tour.start(tourSteps(), "Story", { at: Math.max(0, at),
+      empty: { title: "No findings are on the map", note: "Every finding is still in the list. Choose All findings to walk through them.",
+        scope: scopeHTML, after: wireScope,
+        show: function () { walking = true; current = -1; shown = null; shows += 1; settle = Promise.resolve(); C.select(null); stepMode(false); renderSlot(); } },
+      onEnd: function () { walking = false; current = -1; stepMode(false); shown = null; shows += 1; renderSlot(); } });
   }
-  function toggle() { if (C.tour.active() && current >= 0) C.tour.end(); else start(0); }
+  function toggle() { if (C.tour.active() && walking) C.tour.end(); else start(); }
 
   // the panel's Story section: what was read, every finding in order (those not on the map marked), and the
   // button that starts the walk-through
   function renderSlot() {
-    var slot = C.panelSlot("story"), c = S.counts(story), on = C.tour.active() && current >= 0;
+    var slot = C.panelSlot("story"), c = S.counts(story), on = C.tour.active() && walking;
     var sk = story.skipped.total ? ' · <span class="warn" title="' + h("Not steps: " + Object.keys(story.skipped.by_reason).sort().map(function (r) { return r + ": " + story.skipped.by_reason[r]; }).join("; ")) + '">' + plural(story.skipped.total, "row") + " skipped</span>" : "";
     var rows = story.steps.map(function (s, i) {
       var hidden = s.on_map && !status(s).edges.length; // on the map, but the filters hide all its edges
@@ -4916,7 +5087,7 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
     if (ev.key === "s" || ev.key === "S") { ev.preventDefault(); toggle(); }
   });
   renderSlot();
-  C.story = { start: start, toggle: toggle, current: function () { return current; },
+  C.story = { start: start, toggle: toggle, current: function () { return current; }, sequence: function () { return S.sequence(story, allFindings); },
     // for saved views: what the open step set ({step, sel, t}, or null until it has), and a promise of its settling
     shown: function () { return shown && shown.step === current ? shown : null; }, settled: function () { return settle; } };
 })();
@@ -5083,8 +5254,8 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
         done();
       });
     };
-    // On load the first layout usually uses the groups set above, but the page may have started it before this
-    // script ran (the parser can yield between scripts): then lay out again with the link's groups first.
+    // On load the first layout waits for this script, so it uses the groups set above. If what is drawn still doesn't
+    // match them, lay out again with the link's groups first.
     if (opts.initial) return function () { return foldsDrawn() ? after() : C.render().then(after); };
     if (relayout) return C.render({ keepTransform: true }).then(after);
     after();
@@ -5154,9 +5325,9 @@ loadFonts().then(render).then(function () { layoutToolbar.sig = ""; layoutToolba
   function summary(st) {
     var bits = [];
     if (st.step) {
-      var n = map.story.steps.length, i = 0;
-      map.story.steps.forEach(function (s, k) { if (s.finding === st.step) i = k; });
-      bits.push("walk-through at " + st.step + ", step " + (i + 1) + " of " + n);
+      var indexes = C.story.sequence(), i = 0;
+      indexes.forEach(function (k, j) { if (map.story.steps[k].finding === st.step) i = j; });
+      bits.push("walk-through at " + st.step + ", step " + (i + 1) + " of " + indexes.length);
     }
     if (st.from !== null || st.to !== null) bits.push((st.from || times[0]) + " – " + (st.to || times[times.length - 1]) + " UTC");
     if (st.failures) bits.push("failures shown");

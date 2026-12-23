@@ -34,28 +34,47 @@ non-interactive, service principal sign-ins, managed identity sign-ins). That's 
 
 Every `*.json` and `*.jsonl` file anywhere under the case root uses one shared content test (`json_format` in
 `casemap/discover.py`), ignoring a leading UTF-8 BOM and whitespace within the first 64 KiB: `[` selects a
-top-level array, `{` selects JSON Lines. The suffix never decides the format. An inputs manifest can name the
-files instead (see `docs/inputs.md`); they use the same test.
+top-level array, `{` selects JSON Lines. The suffix never decides the format. The test reads that prefix once
+and reuses the answer for the rest of the build. An inputs manifest can name the files instead (see
+`docs/inputs.md`); they use the same test. A top-level object is JSON Lines, not a wrapper around an array, so
+a download shaped `{"value": [...]}` is not read as sign-ins.
 
-For arrays, discover.py offers each file to the adapter, which reads it when any of the
-first 100 items is an object with `createdDateTime` and either `ipAddress` or `status`. (A Graph or `az` list of
-users or apps also has `createdDateTime`; the second test keeps those out.) Any item, not just the first, can
-identify the file, so a malformed first record is skipped with its reason instead of hiding the file. Before
-parsing an array, the file must contain `"createdDateTime"` somewhere: the whole file is scanned for it
-in chunks, so a large first record can't hide it. Files are read in order of their path under the case root, so
-the map is the same on every disk. A JSON file that starts like a sign-in download but doesn't parse is counted
-under `entra: unreadable JSON file`, and the report names the file. Files not recognised as sign-ins are also
-named with their reason. Citations name the file relative to `Parsed` when it is under the root's
-`Parsed` folder, and relative to the case root otherwise, with `\` separators, like the case outputs' citations,
-and the record's 1-based position.
+For arrays, discover.py offers each file to the adapter. The adapter takes it when any of the first 100
+complete values is an object with `createdDateTime` and either `ipAddress` or `status`. (A Graph or `az` list of
+users or apps also has `createdDateTime`; the second test keeps those out.) Those values are taken from the
+64 KiB prefix, so a list of other records is rejected without reading the rest of the file. Recognition never
+reads past that cap. Any of those values, not just the first, can identify the file, so a metadata object or a
+malformed first record does not hide the records after it when that value fits in the prefix. When the first
+record is cut off, the complete top-level keys already in the prefix decide it, by the same test as a whole
+record. A key inside a nested object or array, or text inside a string value, does not count. If those keys are
+a sign-in, the normal input read takes the file. If they are not, the file is not read: the report names it,
+says the first record is larger than 64 KiB, and says the manifest can name it as sign-ins. A later record cut
+off the same way is named and not read. A discovered file is read only when its decision is sign-ins. Every
+other decision stops at the prefix. An array the prefix classifies as broken, of any size, is named as an
+unreadable JSON file and is not read; the build continues. A value the decoder cannot return (invalid JSON,
+a number it will not convert, or nesting deeper than it can walk) is that unreadable file when the prefix
+sees it. The same failure on a later record of an array already recognised stops that file: the records
+before it are kept, and the report and the source name the file as incomplete (the record, the byte, the
+file size, and how many were read) and say the rest was not read. It is not counted as one skipped row.
+When the array has ended and a later byte is not UTF-8, every record is kept: the report and the source give the
+byte and how many records were read, and name no record, because none was lost.
+The file is read once, one record at a time, and its records are drawn only after the last one is read.
+A JSON Lines file skips only the bad line and keeps reading. A cited row that fails is reported. None of
+this stops the build. A file the manifest names is still read as named,
+whatever the prefix says. A file the prefix can reject as other JSON is counted, not named. Files are read in order
+of their path under the case root, so the map is the same on every disk. Citations name the file relative to
+`Parsed` when it is under the root's `Parsed` folder, and relative to the case root otherwise, with `\`
+separators, like the case outputs' citations, and the record's 1-based position.
 
 ### JSON Lines
 
 Sign-ins exported some other way often come as JSON Lines, one record per line: Graph exports, `az` output piped
 through `jq -c '.[]'`, SIEM exports. For a file whose content selects JSON Lines, discover.py offers it
-when its first 3 non-blank lines (within its first 64 KiB) each parse as a JSON object with `createdDateTime` and
-either `ipAddress` or `status`. The adapter then reads it a line at a time, with the same test on its first 100
-records as for an array. JSON Lines saved as `.json` work the same way as `.jsonl`, and an array saved as `.jsonl`
+when its first 3 non-blank lines in that same prefix each parse as a JSON object with `createdDateTime` and
+either `ipAddress` or `status`. A line cut off at 64 KiB is not judged. The adapter reads a discovered JSON
+Lines file only when that decision is sign-ins; every other line decision stops at the prefix and the report
+says why. A file the manifest names is still read. Lines that are read go a line at a time, with the same
+test on the first 100 records as for an array. JSON Lines saved as `.json` work the same way as `.jsonl`, and an array saved as `.jsonl`
 is still read and cited as an array. A file that fails discovery's line test is named in the report with its reason.
 
 - **Lines** are split at `\n` (a `\r` before it is whitespace), and a byte-order mark before the first line is

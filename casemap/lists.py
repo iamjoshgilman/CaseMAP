@@ -128,27 +128,26 @@ def read_csv(pick, required):
     if pick is None:
         return None
     rel = pick.rel
-    with open(pick.path, "r", encoding="utf-8-sig", newline="") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        if header is None:
-            raise ListError(f"{rel} is empty: it needs its header row")
-        header = [h.strip() for h in header]
-        names = pick.header(header)
-        missing = [c for c in required if c not in names]
-        if missing:
-            raise ListError(f"{rel} is missing columns: {', '.join(missing)}")
-        rows = []
-        for row, values in enumerate(reader, 1):
-            rec, fields, seen = {}, [], set()
-            for i, (col, name) in enumerate(zip(header, names)):
-                value = values[i] if i < len(values) else ""
-                if name and name not in rec:
-                    rec[name] = value
-                if col and col not in seen:
-                    seen.add(col)
-                    fields.append({"column": col, "value": value})
-            rows.append((row, rec, fields))
+    reader = pick.reader()
+    header = next(reader, None)
+    if header is None:
+        raise ListError(f"{rel} is empty: it needs its header row")
+    header = [h.strip() for h in header]
+    names = pick.header(header)
+    missing = [c for c in required if c not in names]
+    if missing:
+        raise ListError(f"{rel} is missing columns: {', '.join(missing)}")
+    rows = []
+    for row, values in enumerate(reader, 1):
+        rec, fields, seen = {}, [], set()
+        for i, (col, name) in enumerate(zip(header, names)):
+            value = values[i] if i < len(values) else ""
+            if name and name not in rec:
+                rec[name] = value
+            if col and col not in seen:
+                seen.add(col)
+                fields.append({"column": col, "value": value})
+        rows.append((row, rec, fields))
     return header, rows
 
 

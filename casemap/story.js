@@ -169,8 +169,15 @@ var CaseMapStory = (function () {
     return { steps: story.steps.length, onMap: on, notOnMap: story.steps.length - on };
   }
 
+  // Original step indexes, in tracker order. Filters never change this set: on_map is the builder's fact.
+  function sequence(story, all) {
+    var out = [];
+    story.steps.forEach(function (s, i) { if (all || s.on_map) out.push(i); });
+    return out;
+  }
+
   var api = { occurrenceShown: occurrenceShown, hiddenReasons: hiddenReasons, hiddenBy: hiddenBy, status: status, widen: widen, hiddenNote: hiddenNote,
-              hiddenWords: hiddenWords, revealPlan: revealPlan, revealScope: revealScope, revealed: revealed, counts: counts };
+              hiddenWords: hiddenWords, revealPlan: revealPlan, revealScope: revealScope, revealed: revealed, counts: counts, sequence: sequence };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   return api;
 })();

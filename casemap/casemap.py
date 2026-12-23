@@ -1,7 +1,7 @@
 """Build a case map from a case root. Standard library only.
 
     python -I casemap.py --case "<CASE>" [--out DIR] [--inputs MANIFEST] [--timeline PATH] [--host-scope PATH]
-                         [--ioc-list PATH] [--findings PATH] [--aliases PATH]
+                         [--ioc-list PATH] [--findings PATH] [--aliases PATH] [--list-candidates]
 
 Finds its inputs under the case root by what they are (discover.py, beside this script; docs/inputs.md): the
 Master Timeline and the case's other lists by their columns, Entra downloads by their shape, wherever they sit. Writes
@@ -64,11 +64,16 @@ a side panel narrows before any of them overlap, and the Key hides before the zo
 
 import argparse
 import base64
+import contextlib
 import csv
+import errno
 import importlib.util
 import json
+import os
 import re
+import stat
 import sys
+import uuid
 from pathlib import Path
 
 FORMAT = "casemap/1"
@@ -113,6 +118,7 @@ hops = _load_sibling("hops")
 compromise = _load_sibling("compromise")
 phases = _load_sibling("phases")
 discover = _load_sibling("discover")
+progress = _load_sibling("progress")
 
 
 COL_TIME = "Date/Time (UTC)"
@@ -172,6 +178,10 @@ class CaseError(Exception):
     """The case folder can't be read as a case."""
 
 
+class OutputInterrupted(KeyboardInterrupt):
+    """Ctrl-C while publishing, with the state of the two final names."""
+
+
 def parse_citations(text):
     """Split an Evidence cell into [(file, row)], file kept exactly as written.
 
@@ -185,7 +195,7 @@ def parse_citations(text):
     return out
 
 
-def read_timeline(inputs):
+def read_timeline(inputs, progress=None):
     """The Master Timeline's rows, each a dict keyed by the canonical column names (discover.py reads other names
     for them by meaning, or as the manifest maps them)."""
     pick = inputs.get("timeline")
@@ -194,13 +204,44 @@ def read_timeline(inputs):
                         f"({', '.join(REQUIRED_COLUMNS)}, or their other names). Name it with --timeline, or in "
                         f"{discover.MANIFEST} (docs/inputs.md)")
     path = pick.path
-    with open(path, "r", encoding="utf-8-sig", newline="") as f:
-        header = next(csv.reader(f), None) or []
-        reader = csv.DictReader(f, fieldnames=pick.header(header))
-        missing = [c for c in REQUIRED_COLUMNS if c not in reader.fieldnames]
-        if missing:
-            raise CaseError(f"{path} is missing columns: {', '.join(missing)}")
-        return list(reader)
+    header, reader = pick.dictionaries(progress)
+    missing = [c for c in REQUIRED_COLUMNS if c not in header]
+    if missing:
+        raise CaseError(f"{path} is missing columns: {', '.join(missing)}")
+    return list(reader)
+
+
+def quiet_progress():
+    return progress.Progress(quiet=True)
+
+
+def read_inputs(inputs, progress):
+    """Read every input once, in one pass each: (timeline rows, {role: its Held pick or None}, [what entra.load gave
+    for each of inputs.entra]). What's held is what the map is built from, and build_map lets go of it: a sign-in file
+    is reduced to its drawable records as it is read, so its size doesn't matter."""
+    progress.root = inputs.root
+    picks = {role: inputs.get(role) for role in discover.SINGLE if inputs.get(role)}
+    total = len(picks) + len(inputs.entra)
+    first = next((p.path for p in picks.values()), inputs.entra[0][0] if inputs.entra else inputs.root)
+    progress.start("Reading inputs", path=first, file=f"{1 if total else 0}/{total}", rows=0)
+    rows = read_timeline(inputs, progress)
+    held = dict.fromkeys(discover.SINGLE)
+    for i, (role, pick) in enumerate(picks.items(), 1):
+        if role != "timeline":
+            progress.tick(path=pick.path, file=f"{i}/{total}", rows=0, bytes=(0, pick.path.stat().st_size))
+            held[role] = pick.held(progress)
+    loaded = []
+    for i, (path, _rel) in enumerate(inputs.entra, len(picks) + 1):
+        progress.tick(path=path, file=f"{i}/{total}", rows=0, bytes=(0, path.stat().st_size))
+        # Repeat the containment check at the read, as the adapter does when used on its own.
+        if inputs.usable(path)[0] is None:
+            loaded.append(None)
+            continue
+        try:
+            loaded.append(entra.load(path, progress=progress, named=inputs.entra_by != "discovery"))
+        except (ValueError, UnicodeDecodeError, OSError) as e:
+            loaded.append(e)
+    return rows, held, loaded
 
 
 def node_id(node_type, value):
@@ -212,10 +253,12 @@ def occurrence_order(occ):
     return (occ["time"], occ["cites"][0])
 
 
-def build_map(case, inputs=None):
+def build_map(case, inputs=None, progress=None, no_contents=False):
     """Case folder in, casemap/1 dict out. Deterministic: same inputs, same map."""
     inputs = inputs if inputs is not None else discover.find(case)
-    rows = read_timeline(inputs)
+    progress = progress or quiet_progress()
+    rows, held, loaded = read_inputs(inputs, progress)
+    progress.start("Building map", path=inputs.root, nodes=0, edges=0)
     nodes = {}
     accounts = {}  # Account node id -> what merges may use: adapters, UPNs, object IDs
     drawn = []  # every add_edge call, in order; aggregated once merges are known
@@ -223,8 +266,8 @@ def build_map(case, inputs=None):
     cite_index = {}  # edge key -> {citation: its index in the edge's citations}
     skipped = {}
 
-    def skip(reason):
-        skipped[reason] = skipped.get(reason, 0) + 1
+    def skip(reason, count=1):
+        skipped[reason] = skipped.get(reason, 0) + count
 
     def node_adder(adapter):
         def add_node(node_type, value, nid=None, upn=None, object_id=None):
@@ -234,7 +277,9 @@ def build_map(case, inputs=None):
             object_id its Entra object ID; merge.py decides what they join.
             """
             nid = nid or node_id(node_type, value)
-            nodes.setdefault(nid, {"id": nid, "type": node_type, "label": value})
+            node = nodes.get(nid)
+            if node is None:
+                node = nodes[nid] = {"id": nid, "type": node_type, "label": value}
             if node_type == "Account":
                 facts = accounts.setdefault(nid, {"adapters": set(), "upns": set(), "object_ids": set()})
                 facts["adapters"].add(adapter)
@@ -242,7 +287,7 @@ def build_map(case, inputs=None):
                     facts["upns"].add(upn)
                 if object_id:
                     facts["object_ids"].add(object_id)
-            return nid
+            return node["id"]  # the node's own copy of the text: every edge on it shares the one string
         return add_node
 
     phase_of_call = {}  # drawn index -> the timeline row's Phase, for the calls whose row has one
@@ -251,6 +296,8 @@ def build_map(case, inputs=None):
         # source: the input row or record this call draws, as a key ("timeline", row) or ("entra", file, row); the
         # calls one input makes share it, and their occurrences carry it as `input` (numbered in reading order)
         drawn.append((src, dst, kind, result, time, citations, layer, input_ids.setdefault(source, len(input_ids))))
+        if len(drawn) % 256 == 0:
+            progress.tick(nodes=len(nodes), edges=len(drawn))
         if phase:
             phase_of_call[len(drawn) - 1] = phase
         return len(drawn) - 1  # which call this was, so the story can find the occurrence it becomes
@@ -286,6 +333,8 @@ def build_map(case, inputs=None):
     listed = []  # timeline rows that aren't connections, listed on their Host (and Account)
     skipped_rows = []  # timeline rows the map can't use: never drawn, listed in the Activity list's Story
     for n, row in enumerate(rows, 1):
+        if n % 256 == 1:
+            progress.tick(path=inputs.get("timeline").path, nodes=len(nodes), edges=len(drawn))
         made = []
         made_by_row.append(made)
         get = lambda col: (row.get(col) or "").strip()  # noqa: E731
@@ -345,7 +394,9 @@ def build_map(case, inputs=None):
 
     sources = [{"adapter": "timeline", "file": inputs.get("timeline").rel, "rows": len(rows)}]
     networks = network.Networks()  # each IP's ASN and country, from the sign-in records drawn (network.py)
-    sources += entra.read(inputs, node_adder("entra"), add_edge, skip, networks)
+    sources += entra.read(inputs, node_adder("entra"), add_edge, skip, networks, loaded=loaded, progress=progress)
+    progress.tick(nodes=len(nodes), edges=len(drawn))
+    input_ids.clear()  # numbered: only the numbers are kept
 
     first_seen = {}
     for src, dst, _kind, _result, time, _cites, _layer, _input in drawn:
@@ -353,7 +404,7 @@ def build_map(case, inputs=None):
             first_seen[nid] = min(first_seen.get(nid, time), time)
     try:
         target, members, merges, alias_skips = merge.plan(
-            inputs.get("aliases"), accounts, {nid: nodes[nid]["label"] for nid in accounts}, first_seen)
+            held["aliases"], accounts, {nid: nodes[nid]["label"] for nid in accounts}, first_seen)
     except merge.AliasError as e:
         raise CaseError(str(e)) from None
     for reason in alias_skips:
@@ -365,8 +416,12 @@ def build_map(case, inputs=None):
         nodes[rep]["members"] = names
     occ_of_call = []  # drawn index -> the occurrence it became on its (possibly merged) edge
     for i, (src, dst, kind, result, time, citations, layer, input_n) in enumerate(drawn):
+        if i % 256 == 0:
+            progress.tick(nodes=len(nodes), edges=len(edges))
         occ_of_call.append(aggregate(target.get(src, src), target.get(dst, dst), kind, result, time, citations, layer,
                                      input_n, phase_of_call.get(i, "")))
+    drawn.clear()  # on the edges now, with every citation indexed
+    cite_index.clear()
 
     # The phases (phases.py): the timeline's Phase column in order, every row's phase counted; each edge's phases in
     # that order, and every edge's line kind, which the viewer colours by.
@@ -387,8 +442,8 @@ def build_map(case, inputs=None):
     # map with their rows, coverage is read from those rows against the timeline's span, every node
     # gets its zone, and IOC List entries badge the nodes they match.
     try:
-        scope_report, overrides = lists.add_scope(inputs.get("host_scope"), nodes, skip)
-        ioc_report = lists.add_iocs(inputs.get("ioc_list"), nodes, skip)
+        scope_report, overrides = lists.add_scope(held["host_scope"], nodes, skip)
+        ioc_report = lists.add_iocs(held["ioc_list"], nodes, skip)
     except lists.ListError as e:
         raise CaseError(str(e)) from None
     window = lists.timeline_window((row.get(COL_TIME) or "").strip() for row in rows)
@@ -421,16 +476,18 @@ def build_map(case, inputs=None):
         "rows": row_list,
         "connections": list_connections(rows, refs_by_row, edge_list),
         "skipped_rows": list_skipped(skipped_rows, nodes),
-        "contents": contents.carry(inputs, edge_list, row_list),
     }
-    section = story_section(inputs.get("findings"), rows, refs_by_row, edge_list)
+    section = story_section(held["findings"], rows, refs_by_row, edge_list)
     if section is not None:
         out["story"] = section
-    out["views"] = views.read(inputs.get("findings"), out)
+    out["views"] = views.read(held["findings"], out)
     out["skipped"] = {"total": sum(skipped.values()), "by_reason": dict(sorted(skipped.items()))}
     out["merges"] = merges
     out["lists"] = case_lists
+    progress.tick(nodes=len(nodes), edges=len(edge_list))
+    out["contents"] = contents.carry(inputs, edge_list, row_list, progress=progress, disabled=no_contents)
     out["inputs"] = inputs.record()  # last: the citations looked up above name the evidence folders and ambiguities
+    progress.finish()
     return out
 
 
@@ -510,8 +567,17 @@ def json_for_html(casemap):
     the whole page, so `(`, `=` and `@` are written as escapes, and so is the first letter of each name the
     check bans. Escapes already in the text are stepped over whole, so none is split.
     """
-    text = json.dumps(casemap, ensure_ascii=False, sort_keys=False, separators=(",", ":"))  # compact: a big map is megabytes
-    text = INERT_WORDS_RE.sub(lambda m: m.group(1) or f"\\u{ord(m.group(0)[0]):04x}{m.group(0)[1:]}", text)
+    return inert_json(json.dumps(casemap, ensure_ascii=False, separators=(",", ":")))
+
+
+def inert_json(text):
+    """Escape complete JSON tokens, never an arbitrary slice of a string or escape."""
+    # Most map chunks contain no banned name. C substring searches avoid walking
+    # every JSON backslash through a regex callback in that common case. Unicode
+    # uses the original regex: re.I also matches e.g. dotted/dotless I and long S.
+    lowered = text.lower() if text.isascii() else None
+    if lowered is None or any(word in lowered for word in INERT_WORDS):
+        text = INERT_WORDS_RE.sub(lambda m: m.group(1) or f"\\u{ord(m.group(0)[0]):04x}{m.group(0)[1:]}", text)
     for c in "</(=@":
         text = text.replace(c, f"\\u{ord(c):04x}" if c != "/" else "\\/")
     return text
@@ -519,47 +585,67 @@ def json_for_html(casemap):
 
 # An escape in JSON text (kept whole), or a name the no-fetch check bans without a `(` after it.
 INERT_WORDS_RE = re.compile(r"(\\u[0-9a-fA-F]{4}|\\.)|(?i:xmlhttprequest|websocket|eventsource|sendbeacon|importscripts)")
+INERT_WORDS = ("xmlhttprequest", "websocket", "eventsource", "sendbeacon", "importscripts")
 
 
-def licence_comment(heading, path):
+def read_asset(path, binary=False):
+    with discover.access.open(path, "asset", "rb" if binary else "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def licence_comment(heading, path, read=read_asset):
     """A licence notice as a `/*! ... */` comment (the no-fetch check's licence-comment exception)."""
-    text = path.read_text(encoding="utf-8")
+    text = read(path)
     if "*/" in text:
         raise CaseError(f"{path.name} would end its comment early")
     return f"/*! {heading} Its licence:\n\n{text}\n*/"
 
 
-def fonts_script():
+def fonts_script(read=read_asset):
     """The fonts as a script: their OFL notices, then the woff2 files in base64 for the viewer's FontFace."""
     notices = [licence_comment(f"{family}, inlined unchanged (woff2, latin and latin-ext subsets).",
-                               VENDOR / "fonts" / f"{stem}-LICENSE.txt") for family, stem in FONTS]
+                               VENDOR / "fonts" / f"{stem}-LICENSE.txt", read) for family, stem in FONTS]
     fonts = [{"family": family, "range": FONT_RANGES[subset],
-              "woff2": base64.b64encode((VENDOR / "fonts" / f"{stem}-{subset}-wght-normal.woff2").read_bytes()).decode("ascii")}
+              "woff2": base64.b64encode(read(VENDOR / "fonts" / f"{stem}-{subset}-wght-normal.woff2", True)).decode("ascii")}
              for family, stem in FONTS for subset in FONT_RANGES]
     return "\n".join(notices) + "\nvar CASEMAP_FONTS = " + json.dumps(fonts, indent=0) + ";"
 
 
-def render_html(casemap, title):
-    template = TEMPLATE.read_text(encoding="utf-8")
-    lib = ELK.read_text(encoding="utf-8")
+def html_parts(title, progress=None):
+    """Read the fixed viewer assets, without encoding any of the map."""
+    total = 9 + len(FONTS) * (1 + len(FONT_RANGES))
+    i = 0
+    if progress:
+        progress.start("Reading viewer assets", path=Path("casemap") / TEMPLATE.name, file=f"1/{total}")
+
+    def read(path, binary=False):
+        nonlocal i
+        i += 1
+        shown = Path("casemap") / path.relative_to(HERE)
+        kwargs = {"progress": progress, "display_path": shown, "file": f"{i}/{total}"} if progress is not None else {}
+        with discover.access.open(path, "asset", "rb" if binary else "r", encoding="utf-8", **kwargs) as handle:
+            return handle.read()
+
+    template = read(TEMPLATE)
+    lib = read(ELK)
     if "</script" in lib.lower():
         raise CaseError("the vendored ELK contains </script and can't be inlined")
-    timerange = TIMERANGE.read_text(encoding="utf-8")
+    timerange = read(TIMERANGE)
     if "</script" in timerange.lower():
         raise CaseError("timerange.js contains </script and can't be inlined")
-    story_js = STORY_JS.read_text(encoding="utf-8")
+    story_js = read(STORY_JS)
     if "</script" in story_js.lower():
         raise CaseError("story.js contains </script and can't be inlined")
-    views_js = VIEWS_JS.read_text(encoding="utf-8")
+    views_js = read(VIEWS_JS)
     if "</script" in views_js.lower():
         raise CaseError("views.js contains </script and can't be inlined")
-    path_js = PATH_JS.read_text(encoding="utf-8")
+    path_js = read(PATH_JS)
     if "</script" in path_js.lower():
         raise CaseError("path.js contains </script and can't be inlined")
-    toolbar_js = TOOLBAR_JS.read_text(encoding="utf-8")
+    toolbar_js = read(TOOLBAR_JS)
     if "</script" in toolbar_js.lower():
         raise CaseError("toolbar.js contains </script and can't be inlined")
-    chrome_js = CHROME_JS.read_text(encoding="utf-8")
+    chrome_js = read(CHROME_JS)
     if "</script" in chrome_js.lower():
         raise CaseError("chrome.js contains </script and can't be inlined")
     parts = {
@@ -570,38 +656,216 @@ def render_html(casemap, title):
         "@@TOOLBAR_JS@@": toolbar_js,
         "@@CHROME_JS@@": chrome_js,
         "@@TITLE@@": html_escape(title),
-        "@@CASEMAP_JSON@@": json_for_html(casemap),
-        "@@ELK_NOTICE@@": licence_comment("ELK (elkjs 0.9.3, elk.bundled.js), inlined unchanged.", ELK_LICENSE),
+        "@@ELK_NOTICE@@": licence_comment("ELK (elkjs 0.9.3, elk.bundled.js), inlined unchanged.", ELK_LICENSE, read),
         "@@ELK@@": lib,
-        "@@FONTS@@": fonts_script(),
+        "@@FONTS@@": fonts_script(read),
     }
-    # One pass, so inserted text is never scanned for placeholders.
-    return re.sub("|".join(map(re.escape, parts)), lambda m: parts[m.group(0)], template)
+    if progress:
+        progress.finish()
+    return template, parts
+
+
+def html_chunks(casemap, template, parts):
+    # One pass over the template: case data and assets aren't scanned for placeholders.
+    end = 0
+    for match in re.finditer("|".join(map(re.escape, parts)) + "|@@CASEMAP_JSON@@", template):
+        yield template[end:match.start()]
+        if match.group() == "@@CASEMAP_JSON@@":
+            for chunk in buffered_chunks(json_chunks(casemap, compact=True)):
+                yield inert_json(chunk)
+        else:
+            yield parts[match.group()]
+        end = match.end()
+    yield template[end:]
+
+
+def render_html(casemap, title, progress=None):
+    """String convenience for callers that explicitly need a complete page."""
+    return "".join(html_chunks(casemap, *html_parts(title, progress)))
+
+
+def encoding_room(value, budget=1024):
+    """Bound the next encoder call by records and text, apart from one large scalar.
+
+    Most records fit and can use dumps directly (including its C encoder for
+    compact JSON). Large containers are walked in pieces, even on one busy edge.
+    This lookahead stops after a fixed budget rather than scanning the whole map.
+    """
+    if isinstance(value, (dict, list)):
+        budget -= len(value)
+        if budget <= 0:
+            return 0
+        for item in value.values() if isinstance(value, dict) else value:
+            if isinstance(item, (dict, list)):
+                budget = encoding_room(item, budget)
+            elif isinstance(item, str):
+                budget -= len(item) // 64
+            if budget <= 0:
+                return 0
+        if isinstance(value, dict):
+            for key in value:
+                budget -= len(key) // 64
+    elif isinstance(value, str):
+        budget -= len(value) // 64
+    return budget
+
+
+def json_chunks(value, depth=0, compact=False):
+    """The stdlib's exact JSON spelling and order, encoded in bounded groups."""
+    options = {"ensure_ascii": False, "indent": None if compact else 2,
+               "separators": (",", ":") if compact else (",", ": ")}
+    if encoding_room(value) > 0 or not isinstance(value, (dict, list)):
+        text = json.dumps(value, **options)
+        yield text if compact or not depth else text.replace("\n", "\n" + "  " * depth)
+    elif isinstance(value, dict):
+        yield "{"
+        for i, (key, item) in enumerate(value.items()):
+            yield ("," if i else "") + ("" if compact else "\n" + "  " * (depth + 1))
+            yield json.dumps(key, ensure_ascii=False) + (":" if compact else ": ")
+            yield from json_chunks(item, depth + 1, compact)
+        yield ("" if compact else "\n" + "  " * depth) + "}"
+    else:
+        yield "["
+        for i in range(0, len(value), 128):
+            group = value[i:i + 128]
+            if encoding_room(group) > 0:
+                text = json.dumps(group, **options)
+                if compact:
+                    yield ("," if i else "") + text[1:-1]
+                else:
+                    yield (("," if i else "") + "\n" + "  " * depth +
+                           text[2:-2].replace("\n", "\n" + "  " * depth))
+            else:
+                for j, item in enumerate(group):
+                    yield ("," if i or j else "") + ("" if compact else "\n" + "  " * (depth + 1))
+                    yield from json_chunks(item, depth + 1, compact)
+        yield ("" if compact else "\n" + "  " * depth) + "]"
+
+
+def buffered_chunks(chunks, limit=65536):
+    """Batch whole encodings so the HTML safety transform never splits a token."""
+    held, size = [], 0
+    for chunk in chunks:
+        held.append(chunk)
+        size += len(chunk)
+        if size >= limit:
+            yield "".join(held)
+            held, size = [], 0
+    if held:
+        yield "".join(held)
+
+
+@contextlib.contextmanager
+def output_staging(json_path, html_path):
+    """Own a fresh, normally inherited directory; never remove another build's files."""
+    while True:
+        folder = json_path.parent / (".casemap-" + uuid.uuid4().hex)
+        try:
+            folder.mkdir()  # Default mode: inherit the output folder's ACL on Windows.
+        except FileExistsError:
+            continue
+        break
+    staged = folder / json_path.name, folder / html_path.name
+    try:
+        with contextlib.ExitStack() as cleanup:
+            yield (*staged, cleanup)
+    finally:
+        try:
+            folder.rmdir()
+        except OSError as e:
+            # Leave any files we didn't create untouched.
+            if e.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+
+
+def write_outputs(casemap, json_path, html_path, title, progress=None):
+    """Stage both complete files beside the outputs, then replace each final name."""
+    template, parts = html_parts(title, progress)
+    if progress:
+        progress.start("Writing files", path=json_path, file="1/2")
+    current, replaced = json_path, []
+    try:
+        modes = {}
+        for current in (json_path, html_path):
+            try:
+                existing = current.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(existing.st_mode):
+                raise CaseError("output is a symbolic link; choose a regular output file")
+            if os.name == "posix" and stat.S_ISREG(existing.st_mode):
+                modes[current] = stat.S_IMODE(existing.st_mode) & 0o777
+        current = json_path
+        with output_staging(json_path, html_path) as (staged_json, staged_html, cleanup):
+            with staged_json.open("x", encoding="utf-8") as handle:
+                cleanup.callback(staged_json.unlink, missing_ok=True)
+                for chunk in buffered_chunks(json_chunks(casemap)):
+                    handle.write(chunk)
+                    if progress:
+                        progress.tick()
+                handle.write("\n")
+            current = html_path
+            if progress:
+                progress.tick(path=html_path, file="2/2")
+            with staged_html.open("x", encoding="utf-8") as handle:
+                cleanup.callback(staged_html.unlink, missing_ok=True)
+                for chunk in html_chunks(casemap, template, parts):
+                    handle.write(chunk)
+                    if progress:
+                        progress.tick()
+            # Close both handles before replacing: Windows refuses an open target.
+            for staged, current in ((staged_json, json_path), (staged_html, html_path)):
+                if current in modes:
+                    staged.chmod(modes[current])
+            for staged, current in ((staged_json, json_path), (staged_html, html_path)):
+                if progress:
+                    progress.tick(path=current)
+                try:
+                    os.replace(staged, current)
+                    replaced.append(current.name)
+                except BaseException:
+                    # A signal can arrive after replace succeeds but before the
+                    # Python call returns. The moved staging name tells us which.
+                    if not staged.exists() and current.name not in replaced:
+                        replaced.append(current.name)
+                    raise
+    except (Exception, KeyboardInterrupt) as e:
+        if not replaced:
+            state = "neither output replaced; previous files kept"
+        elif len(replaced) == 2:
+            state = "both outputs replaced with complete files"
+        else:
+            state = (f"{json_path.name} replaced; {html_path.name} not replaced; "
+                     "outputs may be from different builds; rebuild before using them together")
+        if isinstance(e, KeyboardInterrupt):
+            raise OutputInterrupted(state) from None
+        raise CaseError(f"could not finish {current.name}: {e}; {state}") from None
+    if progress:
+        progress.done()
 
 
 def html_escape(text):
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def find_inputs(case, out=None, flags=None, manifest=None):
+def find_inputs(case, out=None, flags=None, manifest=None, progress=None, exclude=None):
     """discover.find, its errors as CaseError."""
     try:
-        return discover.find(case, out=out, flags=flags, manifest=manifest)
+        return discover.find(case, out=out, flags=flags, manifest=manifest, progress=progress, exclude=exclude)
     except discover.InputError as e:
         raise CaseError(str(e)) from None
 
 
-def build(case, inputs=None):
+def build(case, inputs=None, progress=None, no_contents=False):
     """Build and write the map into the inputs' output folder; returns (casemap dict, json path, html path)."""
     case = Path(case)
-    inputs = inputs if inputs is not None else find_inputs(case)
-    casemap = build_map(case, inputs)
+    inputs = inputs if inputs is not None else find_inputs(case, progress=progress)
+    casemap = build_map(case, inputs, progress=progress, no_contents=no_contents)
     out = inputs.out
     out.mkdir(parents=True, exist_ok=True)
     json_path = out / "casemap.json"
     html_path = out / "casemap.html"
-    json_path.write_text(json.dumps(casemap, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    html_path.write_text(render_html(casemap, f"CaseMAP: {case.resolve().name}"), encoding="utf-8")
+    write_outputs(casemap, json_path, html_path, f"CaseMAP: {case.resolve().name}", progress)
     return casemap, json_path, html_path
 
 
@@ -633,6 +897,8 @@ def rows_report(casemap):
         lines.append(f"listed {len(casemap['rows'])} timeline rows that aren't connections on {hosts} hosts")
     c = casemap.get("contents")
     if c:
+        if c.get("disabled"):
+            return lines + ["contents not carried (--no-contents); every citation kept"]
         carried = sum(len(f["rows"]) for f in c["files"])
         line = f"carried the contents of {carried} cited rows"
         if c["omitted"]["total"]:
@@ -688,19 +954,43 @@ def main(argv=None):
                                   "<case>\\casemap)")
     ap.add_argument("--inputs", help=f"an inputs manifest (default {discover.MANIFEST} at the case root or in the "
                                      "output folder): see docs/inputs.md")
+    ap.add_argument("--quiet", action="store_true", help="turn off progress on stderr")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                    help="exclude case-relative folders and files (repeatable, case-insensitive)")
+    ap.add_argument("--no-contents", action="store_true",
+                    help="keep every citation without embedding cited rows' contents")
     for role, flag in discover.FLAGS.items():
         ap.add_argument(flag, dest=role, metavar="PATH",
                         help=f"the {discover.ROLE_NAME[role]} file, over the manifest and discovery")
+    ap.add_argument("--list-candidates", action="store_true",
+                    help="list every other file that reads as each role, instead of one count per role")
     args = ap.parse_args(argv)
+    status = progress.Progress(quiet=args.quiet)
+    if hasattr(sys.stdout, "reconfigure"):
+        # the report prints before the build, so a path this console can't encode must not stop the build
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         inputs = find_inputs(args.case, out=args.out, manifest=args.inputs,
-                             flags={role: getattr(args, role) for role in discover.FLAGS})
-        for line in inputs.report_head():
+                             flags={role: getattr(args, role) for role in discover.FLAGS}, progress=status,
+                             exclude=args.exclude)
+        # Printed and flushed before anything is read: whatever happens to the build, what it was given is known.
+        status.clear()
+        for line in inputs.report_head(args.list_candidates):
             print(line)
-        casemap, json_path, html_path = build(args.case, inputs)
+        sys.stdout.flush()
+        casemap, json_path, html_path = build(args.case, inputs, progress=status, no_contents=args.no_contents)
     except CaseError as e:
+        status.done()
         print(f"casemap: {e}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt as e:
+        status.interrupt()
+        if isinstance(e, OutputInterrupted):
+            print(f"casemap: {e}", file=sys.stderr)
+        return 130
+    except Exception:
+        status.done()  # the traceback starts on a clean line
+        raise
     for line in inputs.report_tail():
         print(line)
     for line in summary(casemap):

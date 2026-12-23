@@ -72,6 +72,44 @@ a column serves one field only.
 The values are always read as written; only the column a value comes from is decided here. The map records each
 role's columns as read (`inputs.roles.<role>.columns`), and the report prints any that weren't the standard name.
 
+## Excluding paths
+
+`--exclude GLOB` is repeatable. The inputs manifest also accepts an `exclude` list, added to the command-line
+rules rather than replacing them:
+
+```json
+{"format": "casemap-inputs/1", "exclude": ["Raw", "Exports/*/Archive", "Parsed/old-*.csv"]}
+```
+
+Each pattern matches the **whole path relative to the case root**, with case folded on every OS and `\` changed
+to `/`. `*` matches any text, including `/`; `?` matches one character; `[abc]` and `[!abc]` match a character set
+or its complement. `**` has the same meaning as `*`, with no special recursive syntax. There is no negation or
+re-inclusion rule. A trailing slash is ignored. A folder match applies to all its descendants, so `Raw` prunes
+that folder, while `Raw/*` lists `Raw` and excludes its children. `*.csv` excludes CSVs at every depth. Patterns
+must be non-empty and relative, with no leading slash, drive letter or `..` component. Quote globs in the shell
+so the builder receives the pattern itself.
+
+A matching folder is never recursively walked; a matching input or evidence file is never opened, even through
+a link with another name. The normal built-in prune rules still apply. Exclusions win over discovery, a flag,
+a manifest entry and a citation. Naming an excluded input with a flag or manifest entry stops the build with the
+role, path and rule, before reading its header. An excluded citation is retained on the map, without carrying
+its contents; the report names the citation and rule. The standalone citation check also refuses to read that
+path and reports that it cannot verify it.
+
+Every rule gets a report line with its origin and the folders and files it excluded, including `matched nothing
+at the walk boundary` for a zero count. These counts cover entries encountered in listed folders: descendants
+of a pruned folder are unknown and never counted. Overlapping rules each count their match, so their counts
+must not be added together. A rule aimed below an already pruned folder has no observed match. `inputs.exclude`
+keeps the rules and counts in the map, and `inputs.excluded_citations` keeps lookups that stayed unresolved
+because of a rule. The report names that citation only then, when none of the file's bytes were read. A citation
+that gives only a filename under an unwalked folder cannot be located there; the builder cannot infer its path.
+
+The manifest is a control document, located and read before the recursive walk. Locating it and the default
+output uses directory lookups before its rules are known. A command-line rule excluding a selected manifest
+stops the build without reading it. A manifest excluding itself stops with an explicit message that it was
+already read to learn those rules; keep the control document outside excluded paths. Exclusions govern reads
+of case inputs and evidence, not writing the map or reading the builder's bundled viewer assets.
+
 ## Picking one
 
 When several files qualify for one role (a `Master_Timeline (old).csv`, a draft copy), the first rule that tells
@@ -87,7 +125,16 @@ When none qualifies, a file at the conventional location, or else with the conve
 the builder says which columns it lacks rather than drawing without it. For a role left with no file, the report
 names the near misses: files that hold at least two thirds of what it needs, and what each lacks.
 
-Nothing is picked silently. The report prints each role, the file taken and why, and every other candidate:
+Nothing is picked silently. The report prints each role and the file taken and why, then one line counting the
+other files that also read as that role:
+
+```
+  Master Timeline: Work/deliverables/Master_Timeline.csv (discovery: 26 files read as a Master Timeline; picked by the conventional location)
+    25 other files also read as a Master Timeline and were not used: --list-candidates shows them
+```
+
+When no file is at the conventional location, so a weaker rule decided, the report also names up to three of the
+closest runners-up, and counts any beyond those:
 
 ```
 inputs: walked 15 files in 11 folders (0 folders pruned, 0 links out of the case skipped)
@@ -97,8 +144,8 @@ inputs: walked 15 files in 11 folders (0 folders pruned, 0 links out of the case
   ...
 ```
 
-and the map records the same in `inputs`, which the viewer shows under
-Case details › Inputs.
+`--list-candidates` prints every other file, one line each, instead of the count. The map records every candidate
+either way, in `inputs`, which the viewer shows under Case details › Inputs.
 
 ## Telling it instead
 
@@ -109,7 +156,8 @@ Discovery is the last word only when nothing else speaks. In order:
 2. **The inputs manifest**: `casemap.inputs.json` at the case root or in the output folder (never both), or the
    file `--inputs` names; whichever it is, its real path must be in the case root (the output folder may hold it).
 3. **Discovery**, for every role neither names. It runs for every role all the same: each file it saw for a role a
-   flag or the manifest settled is still reported and recorded, as "also reads as ...; the flag took precedence".
+   flag or the manifest settled is still recorded, as "also reads as ...; the flag took precedence", and the report
+   counts those files (or lists them with `--list-candidates`).
 
 The manifest names each role's file relative to the case root, and optionally the header column for each field. A
 role set to `null` is absent (the case has none, whatever discovery would find). `entra.files` replaces discovery
@@ -137,13 +185,32 @@ what, and the deterministic builder follows.
 The root is walked once, with `os.scandir`, never following a link out of the root.
 
 - **Opened:** only `.csv` files (their first line, at most 64 KiB) and `.json` or `.jsonl` files (their first
-  64 KiB). Both JSON suffixes use the same content test: after a leading UTF-8 BOM and whitespace, `[` selects
-  a top-level array and `{` selects JSON Lines. Arrays go to the Entra adapter's own test. For JSON Lines the
-  first 3 non-blank lines must each be a JSON object with the sign-in shape, `createdDateTime` and `ipAddress`
-  or `status`; a line cut off at 64 KiB isn't judged. Files that hold neither format or are unreadable are named
-  in the build report with their reason. Other JSON arrays and JSON Lines are counted together as
-  "N other JSON files, not sign-ins", without listing their names. When the manifest sets `entra`, the report
-  covers only its named files (none for `entra: null`), leaving out discovery's rejections and counts.
+  64 KiB). That prefix is read once. The format it decides is kept with the file and reused for the rest of the
+  build, including the carry pass, until the file's size or modified time changes. Both JSON suffixes use the
+  same content test: after a leading UTF-8 BOM and whitespace, `[` selects a top-level array and `{` selects
+  JSON Lines. A top-level object is JSON Lines, not a wrapper around an array, so a download shaped
+  `{"value": [...]}` is not read as sign-ins. Arrays go to the Entra adapter. Within the prefix, an array is
+  sign-ins when one of its first 100 complete values has the sign-in shape, `createdDateTime` and `ipAddress`
+  or `status`. A hundred complete values that are not, or an array that ends, is other JSON and is not read
+  further. Recognition never reads past that 64 KiB. When the prefix cuts the first record off, the complete
+  top-level keys already in the prefix decide it, by that same test. A key inside a nested object or array, or
+  text inside a string value, does not count. If those keys are a sign-in, the normal input read takes the file.
+  If they are not, the file is not read: the report names it, says the first record is larger than 64 KiB, and
+  says the manifest can name it as sign-ins. A later record cut off the same way is named and not read. A
+  discovered file is read as an input only when its decision is sign-ins. Every other decision, including a
+  broken array of any size and any decision added later, stops at the prefix and the report says why. A broken
+  array is named as an unreadable JSON file, and the build continues. A value the decoder cannot return
+  (invalid JSON, a number it will not convert, or nesting deeper than it can walk) is that same unreadable
+  file when recognition sees it. On a later record of a sign-in array the file is named as incomplete:
+the records before it are kept, and the report says the rest was not read. A byte that isn't UTF-8 after the
+array has ended is reported too, and loses no record. A JSON Lines file skips only
+that line. It does not stop the build.
+  A file the manifest names is the only other read, whatever the prefix says. For JSON Lines the first 3 non-blank lines must each be a JSON object
+  with the sign-in shape; a line cut off at 64 KiB isn't judged. A discovered JSON Lines file is read only when
+  that decision is sign-ins. Files that hold neither format or are unreadable are named in the build report
+  with their reason. Other JSON arrays and JSON Lines are counted together as "N other JSON files, not sign-ins",
+  without listing their names. When the manifest sets `entra`, the report covers only its named files (none for
+  `entra: null`), leaving out discovery's rejections and counts.
   Nothing else is ever opened:
   disk images, memory and archives (E01, vmdk, raw, mem,
   zip and the like) are listed by name and left alone.
@@ -151,7 +218,9 @@ The root is walked once, with `os.scandir`, never following a link out of the ro
   `.venv`); any folder whose name starts with `$` (`$Recycle.Bin`, `$Extend`); `System Volume Information`; volume
   shadow copies (`HarddiskVolumeShadowCopy*`); a folder named as an upper-case drive letter alone (`C`, `D`: a
   triage tool's copy of a raw volume); and a folder whose name holds `%3A` (a URL-encoded drive, as Velociraptor
-  names one).
+  names one). Folders beginning `.casemap-` are reserved for the builder's output staging and are also pruned,
+  including leftovers from a killed build when the current output folder is elsewhere. Their files cannot be
+  inputs or evidence through explicit paths or links either.
 - **Links and junctions:** every folder's real path is resolved before it is walked (`os.path.realpath` follows
   symlinks, and on Windows directory junctions and other reparse points, which aren't symlinks to Python). One that
   leaves the root is skipped and reported (`inputs.links_skipped`); one that leads elsewhere inside it isn't walked

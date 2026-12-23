@@ -53,24 +53,22 @@ def tracker_accounts(findings):
     discover.py's Pick for the Findings Tracker, or None."""
     if findings is None:
         return []
-    with open(findings.path, "r", encoding="utf-8-sig", newline="") as f:
-        header = next(csv.reader(f), None) or []
-        reader = csv.DictReader(f, fieldnames=findings.header(header))
-        if COL_ACCOUNTS not in reader.fieldnames:
-            return []
-        seen, found = set(), []
-        for n, row in enumerate(reader):
-            get = lambda col: (row.get(col) or "").strip()  # noqa: E731
-            fid = get(COL_ID)
-            if not fid or fid in seen:
-                continue
-            seen.add(fid)
-            if get(COL_STATUS).lower() == "withdrawn":
-                continue
-            names = [p.strip() for p in (row.get(COL_ACCOUNTS) or "").split(";") if p.strip()]
-            if names:
-                first = get(COL_FIRST)
-                found.append(((first if TIME_RE.match(first) else "~", fid, n), fid, names))
+    header, reader = findings.dictionaries()
+    if COL_ACCOUNTS not in header:
+        return []
+    seen, found = set(), []
+    for n, row in enumerate(reader):
+        get = lambda col: (row.get(col) or "").strip()  # noqa: E731
+        fid = get(COL_ID)
+        if not fid or fid in seen:
+            continue
+        seen.add(fid)
+        if get(COL_STATUS).lower() == "withdrawn":
+            continue
+        names = [p.strip() for p in (row.get(COL_ACCOUNTS) or "").split(";") if p.strip()]
+        if names:
+            first = get(COL_FIRST)
+            found.append(((first if TIME_RE.match(first) else "~", fid, n), fid, names))
     return [(fid, names) for _, fid, names in sorted(found, key=lambda x: x[0])]
 
 

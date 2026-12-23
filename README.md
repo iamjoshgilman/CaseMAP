@@ -105,6 +105,16 @@ python -I casemap/casemap.py --case /path/to/case-root
 Point it at the case root: it finds each input by what the file is, and says which file it took and why.
 [How it finds inputs](docs/inputs.md).
 
+**Big cases**
+
+```
+python -I casemap/casemap.py --case /path/to/case-root --exclude "Raw"
+```
+
+- `--exclude "Raw"` skips a folder or file pattern, can be repeated, and is listed in the report. [Excluding paths](docs/inputs.md#excluding-paths).
+- `--no-contents` builds without copying the cited rows into the map. Every citation stays. Use it to skip reading the cited files, or when the map shouldn't hold evidence values.
+- A build shows its progress as it runs.
+
 ## Docs
 
 <details>
@@ -139,7 +149,7 @@ Only `Master_Timeline.csv` is required. The rules for each input:
 <details>
 <summary>Output</summary>
 
-The builder writes two files to `<CASE>/Work/casemap/` (`<CASE>/casemap/` when the case has no `Work` folder, or `--out`) and prints what it drew, what it skipped, and why. The script is deterministic, not AI.
+The builder writes two map files to `<CASE>/Work/casemap/` (`<CASE>/casemap/` when the case has no `Work` folder, or `--out`) and prints what it drew, what it skipped, and why. It also keeps a disposable `.row-index/` cache there for large cited CSVs ([carrying budgets and cache identity](docs/reference.md#cited-rows-carried-in-the-map)). The script is deterministic, not AI.
 
 - `casemap.json`: the map as data, format `casemap/1`: its nodes, its edges with their citations and times, and the contents of the rows they cite
 - `casemap.html`: the viewer, with the map inlined. Dark. It fetches nothing and needs no server.

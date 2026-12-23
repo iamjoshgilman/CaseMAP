@@ -34,7 +34,10 @@ def asn_of(record):
     if isinstance(v, int):
         return str(v) if v > 0 else None
     if isinstance(v, str) and v.strip().isascii() and v.strip().isdigit():
-        n = int(v.strip())
+        try:
+            n = int(v.strip())
+        except ValueError:  # more digits than int() converts: no ASN is that long
+            return None
         return str(n) if n > 0 else None
     return None
 
@@ -54,10 +57,11 @@ class Networks:
     def __init__(self):
         self.facts = {}  # IP node id -> {"records": n, "asn": {value: [records, cite]}, "country": {...}}
 
-    def note(self, ip_node, record, citation):
+    def note(self, ip_node, asn, country, citation):
+        """One drawn record's ASN and country (asn_of, country_of; None when it gives none)."""
         f = self.facts.setdefault(ip_node, {"records": 0, "asn": {}, "country": {}})
         f["records"] += 1
-        for field, value in (("asn", asn_of(record)), ("country", country_of(record))):
+        for field, value in (("asn", asn), ("country", country)):
             if value is None:
                 continue
             seen = f[field].setdefault(value, [0, citation])

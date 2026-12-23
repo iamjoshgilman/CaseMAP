@@ -116,13 +116,11 @@ def read(findings, timeline_rows, refs_by_row, edge_order):
     if findings is None:
         return None
     path = findings.path
-    with open(path, "r", encoding="utf-8-sig", newline="") as f:
-        header = next(csv.reader(f), None) or []
-        reader = csv.DictReader(f, fieldnames=findings.header(header))
-        missing = [c for c in REQUIRED_COLUMNS if c not in reader.fieldnames]
-        if missing:
-            raise FindingsError(f"{path} is missing columns: {', '.join(missing)}")
-        rows = list(reader)
+    header, reader = findings.dictionaries()
+    missing = [c for c in REQUIRED_COLUMNS if c not in header]
+    if missing:
+        raise FindingsError(f"{path} is missing columns: {', '.join(missing)}")
+    rows = list(reader)
 
     exact, folded = timeline_index(timeline_rows)
     skipped, seen, steps = {}, set(), []

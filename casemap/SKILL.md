@@ -21,12 +21,46 @@ python -I "<this skill's folder>\casemap.py" --case "{CASE}"
 
 This skill's folder is the base directory shown when the skill loads. Python 3 is all it needs.
 
+Progress is on stderr. Through a pipe it gives a short line when walking, reading inputs, building the map,
+carrying cited rows, reading viewer assets and writing files start, plus a heartbeat every five seconds while work
+advances and a final line with real counts. Relay these lines during a long
+run: the walk names the current folder and counts folders and files seen; reads name file i of N and give rows
+and bytes read in that file (MB for files of at least 3 MB, even within a large record); building counts nodes and
+edges. Carrying cited rows shows file i of N, rows found/wanted and byte progress. Each line includes
+time in the current phase. Paths use forward slashes relative to the case root; only an output folder
+outside the root may show in full. Viewer assets use names under `casemap/`.
+An inputs manifest, when present, has its own reading phase before the recursive walk, so its exclusions apply
+before recognition.
+Every input counts its rows during the read. A terminal redraws one
+line in place and clears it before the report. `--quiet` turns progress off. Ctrl-C names the phase and relative
+path it was on, without a traceback. The `inputs:` report below prints before the first input is read, so it is on
+stdout even when the build stops on an error. What reading found, and what was drawn, print once the files are
+written.
+
 `{CASE}` is the case root. The builder finds the Master Timeline and the case's other lists by their columns, and
 Entra sign-in logs (JSON or JSON Lines) by their shape, wherever the case keeps them, and prints an `inputs:`
-report first: each role, the file it took and why, and the other files it saw. It writes `casemap.json` and
+report first: each role, the file it took and why, and a count of the other files that also read as that role.
+A close call (no file at the usual place, so a weaker rule decided) also names up to three runners-up.
+`--list-candidates` names every other file. It writes `casemap.json` and
 `casemap.html` to `{CASE}\Work\casemap\` (or `{CASE}\casemap\` when the case has no `Work` folder). The map is a
 working view, so it lives beside the deliverables rather than in them (`deliverables\` is what gets copied to the
 team share). Run it again whenever the timeline changes; it rebuilds the map whole.
+
+### Controls for a large case
+
+Use the analyst's `--exclude "Raw"` or repeatable `--exclude "Exports/*/Archive"` rules to prune known irrelevant
+folders and files. An `exclude` list in the inputs manifest adds more rules. Globs match the whole case-relative
+path, case-insensitively on every OS, with forward slashes (`*` also matches slashes). A folder match excludes
+its descendants without walking them. The report names every rule with folder and file counts, including rules
+with no match at the walk boundary; descendants of pruned folders aren't counted, and overlapping rules each
+count their match. Exclusions beat flags and manifest inputs (a conflict stops the build) and citations (kept,
+but excluded evidence is reported and never read). The manifest is read before the walk to learn its rules;
+keep it outside excluded paths. Don't invent exclusions: they are the analyst's choice.
+
+`--no-contents` skips carrying evidence row values, with zero carrying reads. Every citation and the rest of
+the map stays. The report says so, and the viewer's Row panel says contents weren't carried in this build:
+read the cited file and row, or rebuild without `--no-contents` to include them. Relay that choice and every
+exclusion line along with the rest of the builder's report.
 
 ### When it can't tell what's what
 
@@ -34,11 +68,14 @@ Act only on these, from the `inputs:` report or a `casemap:` error line:
 
 - **No Master Timeline**, or a role you know the case has shows `none`, or a `near miss` line names a required
   column it couldn't find.
-- **The wrong file was picked** (an `also saw` line names the right one).
+- **The wrong file was picked.** The count line says other files also read as that role. Run the builder again
+  with `--list-candidates`, or read `others` under that role in `casemap.json`, to see which. A close call already
+  names up to three.
 
 Then:
 
-1. Open only the header row of each candidate the report names (`near miss`, `also saw`). Don't read evidence.
+1. Open only the header row of each candidate the report names (`near miss`, `also saw`), or that
+   `--list-candidates` names. Don't read evidence.
 2. Write `{CASE}\casemap.inputs.json` naming each such role's file, relative to `{CASE}`, and the header column for
    each field the builder missed. The roles are `timeline`, `host_scope`, `ioc_list`, `findings`, `aliases` and
    `entra` (`{"files": [...]}`). The fields are the standard column names; the near miss line names the ones
@@ -68,9 +105,10 @@ they match. Both are the analyst's case outputs: don't write or edit them for th
 
 ## Report back
 
-Relay the builder's printed report as it wrote it: the file it took for each input and why (any `ambiguous
-citation` or `skipped link` line too), what it drew, by node type and by edge kind and
-result, and every skip reason with its count. Then give the full path to `casemap.html`. Done when
+Relay the builder's printed report as it wrote it: the file it took for each input and why, and the count of
+other files that also read as it (any `also saw`, `ambiguous citation` or `skipped link` line too), what it
+drew, by node type and by edge kind and result, and every skip reason with its count. Then give the full path
+to `casemap.html`. Done when
 the analyst has the counts, each skip reason and the path.
 
 When the case has a Findings Tracker, the report also has a `story:` line (findings read, how many

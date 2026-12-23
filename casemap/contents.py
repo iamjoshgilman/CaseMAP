@@ -15,27 +15,38 @@ Bounded for big cases, deterministically. Rows are offered in a fixed order: the
 then the rows listed on nodes, then the Environment edges', edges in id order and citations in order, and
 each edge offers only its first PER_EDGE citations. A row is carried once however many edges cite it. A
 row whose compact JSON is over ROW_BYTES isn't carried, nor one that would take the carried rows (and their
-files' headers) over TOTAL_BYTES. The limits hold while reading, not after: a first pass streams each file
-once and keeps only each cited row's size, the rows to carry are chosen from the sizes in the offer order,
-and a second pass reads and keeps just those, so the memory held is about TOTAL_BYTES plus the record (or
-the JSON file) being read. A CSV is read in chunks and a record over its limit is never held whole, however
-long its field or line (`csv_records`). A JSON file is parsed whole, as the Entra adapter already parses it
-to draw the map; a JSON Lines file a line at a time, up to its last cited line. A row that isn't carried is
+files' headers) over TOTAL_BYTES. Each evidence file is scanned once, only through its last cited row.
+Candidate values are spooled temporarily under the output folder, so sizes can still be chosen in the same
+offer order without holding rejected values in memory or reading the evidence again. Large CSVs keep sparse
+byte offsets in that output folder for later builds (rowindex.py). Quote-free, CR-free byte chunks skip
+uncited columns in C; other chunks use the original splitter's state machine. A CSV record over its character
+cap is not held whole, however long its field or line. JSON arrays use a streaming decoder, holding one item
+at a time, and JSON Lines use one line at a time, both only through the last cited record. A row that isn't carried is
 counted in `omitted` by reason, and the viewer says so beside its citation, which still names the file and row.
 The same inputs always carry the same rows.
 """
 
 import csv
+import codecs
 import importlib.util
 import io
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 _spec = importlib.util.spec_from_file_location("contents_discover", Path(__file__).with_name("discover.py"))
 discover = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(discover)
+
+_spec = importlib.util.spec_from_file_location("contents_rowindex", Path(__file__).with_name("rowindex.py"))
+rowindex = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rowindex)
+
+_spec = importlib.util.spec_from_file_location("contents_jsonstream", Path(__file__).with_name("jsonstream.py"))
+jsonstream = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(jsonstream)
 
 PER_EDGE = 20
 ROW_BYTES = 16 * 1024
@@ -205,15 +216,138 @@ def csv_values(raw):
     return next(csv.reader(io.StringIO(raw, newline="")), [])
 
 
+_BYTE_STOP = re.compile(b'[,"\r\n]')
+
+
+def byte_records(f, first_cap, cap, wanted=None, start_row=0):
+    """(record number, byte offset, raw bytes or None), with the original splitter's semantics.
+
+    Quote-free, CR-free chunks outside quoted fields skip columns altogether: bytes.find locates record
+    ends in C. For any other chunk, fall back to the original four-state splitter. Unwanted records need
+    no text allocation or CSV parsing. Caps are in characters, as in csv_records, even for multibyte UTF-8.
+    Validate UTF-8 in chunks, but defer an error until its bytes are consumed. A caller stopping at a record
+    boundary must never observe an invalid byte in the buffered tail. Every yielded offset has a valid prefix.
+    """
+    offset = f.tell()
+    if offset == 0:
+        if f.read(3) == b"\xef\xbb\xbf":
+            offset = 3
+        else:
+            f.seek(0)
+    state, parts, length, row, begin = _SF, [], 0, start_row, offset
+    started, pending_cr = False, False
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    decode_error = None
+
+    def add(text):
+        nonlocal parts, length, started
+        started = True
+        if wanted is not None and row not in wanted:
+            return
+        length += len(text)
+        limit = first_cap if row == 0 else cap
+        if length > 4 * limit:
+            parts = None
+        elif parts is not None:
+            parts.append(text)
+
+    def end(stop):
+        nonlocal state, parts, length, row, started
+        if decode_error is not None and stop > invalid_at:
+            raise decode_error
+        raw = None if parts is None else b"".join(parts)
+        if raw is not None and len(raw.decode("utf-8")) > (first_cap if row == 0 else cap):
+            raw = None
+        result = row, begin, raw
+        state, parts, length, row, started = _SF, [], 0, row + 1, False
+        return result
+
+    while True:
+        chunk = f.read(CHUNK)
+        if not chunk:
+            decoder.decode(b"", final=True)
+            break
+        pending = len(decoder.getstate()[0])
+        try:
+            decoder.decode(chunk)
+        except UnicodeDecodeError as error:
+            # The exception's input includes any incomplete sequence from the preceding chunk.
+            # Its prefix is valid; rows ending there can be yielded and indexed safely.
+            decode_error, invalid_at = error, offset + error.start - pending
+        i = 0
+        if pending_cr:
+            pending_cr = False
+            if chunk[0] == 10:
+                i = 1
+                begin += 1
+        simple = b'"' not in chunk and b'\r' not in chunk
+        while i < len(chunk):
+            if simple and state in (_SF, _UF):
+                j = chunk.find(b"\n", i)
+                if j < 0:
+                    add(chunk[i:])
+                    state = _SF if chunk[-1] == 44 else _UF
+                    break
+                add(chunk[i:j])
+                yield end(offset + j + 1)
+                i = j + 1
+                begin = offset + i
+                continue
+            if state == _QF:
+                q = chunk.find(b'"', i)
+                if q < 0:
+                    add(chunk[i:])
+                    break
+                add(chunk[i:q + 1])
+                i, state = q + 1, _QQ
+                continue
+            c = chunk[i]
+            if c in (13, 10):
+                result = end(offset + i + 1)
+                i += 1
+                if c == 13:
+                    if i < len(chunk):
+                        if chunk[i] == 10:
+                            i += 1
+                    else:
+                        pending_cr = True
+                begin = offset + i
+                yield result
+                continue
+            if state == _QQ:
+                add(chunk[i:i + 1])
+                i += 1
+                state = _QF if c == 34 else _SF if c == 44 else _UF
+            elif c == 34:
+                add(chunk[i:i + 1])
+                i += 1
+                state = _QF if state == _SF else _UF
+            elif c == 44:
+                add(chunk[i:i + 1])
+                i += 1
+                state = _SF
+            else:
+                match = _BYTE_STOP.search(chunk, i)
+                j = match.start() if match else len(chunk)
+                add(chunk[i:j])
+                i, state = j, _UF
+        if decode_error is not None:
+            raise decode_error
+        offset += len(chunk)
+    if started:
+        yield end(offset)
+
+
 TOO_BIG = object()  # a header over TOTAL_BYTES: nothing of its file can be carried
 
 
-def read_rows(inputs, file_text, wanted, keep=frozenset()):
+def read_rows(inputs, file_text, wanted, keep=frozenset(), progress=None, store=lambda value: value):
     """Read the wanted rows of one cited file, holding one at a time: ({row: carried size}, {row: reason it can't be
     carried}, header, {row: value}). The file is the one discover.py resolves the citation to (inputs.resolve), or
     every row gets the reason it has none. The header is a CSV file's (None for a JSON file, TOO_BIG if it is over
     TOTAL_BYTES); a value is a CSV row's values or a JSON record's fields, kept only for the rows in `keep`. A
-    row over ROW_BYTES is measured as ROW_BYTES + 1 without being held whole."""
+    CSV row over its character cap is measured as ROW_BYTES + 1 without being held whole.
+    `store`, when provided, spools each candidate and returns its address instead of keeping its value."""
     sizes, missing, kept = {}, {}, {}
     path, reason = inputs.resolve(file_text)
     if path is None:
@@ -223,72 +357,101 @@ def read_rows(inputs, file_text, wanted, keep=frozenset()):
         return sizes, {r: why for r in wanted}, None, kept
     header = None
     try:
-        format = discover.json_format(path) if path.suffix.lower() in (".json", ".jsonl") else None
-        if path.suffix.lower() in (".json", ".jsonl") and format is None:
-            return {}, {r: "not readable" for r in wanted}, None, {}
-        if format == "array":
-            data = parse_json(path.read_text(encoding="utf-8-sig"))
-            if not isinstance(data, list):
+        source_key = rowindex.identity(path)
+        if path.suffix.lower() in (".json", ".jsonl"):
+            # The walk already stored this decision. Reuse it; do not classify the file again.
+            format = discover.file_format(path)
+            if format is None:
                 return {}, {r: "not readable" for r in wanted}, None, {}
-            for r in sorted(wanted):
-                if r > len(data):
-                    missing[r] = "no such row"
-                elif not isinstance(data[r - 1], Pairs):
-                    missing[r] = "not a record"
-                else:
-                    value = fields(data[r - 1])
-                    sizes[r] = size(value)
-                    if r in keep:
-                        kept[r] = value
-            del data
-        elif format == "lines":
-            # JSON Lines: row is the line number (entra.py's citations), each line parsed alone; a line that isn't a
-            # JSON object is not a record, and the rest of the file is still read
             last = max(wanted)
-            with open(path, "rb") as f:
-                for n, raw in enumerate(f, 1):
-                    if n in wanted:
-                        try:
-                            value = parse_json(raw.removeprefix(b"\xef\xbb\xbf" if n == 1 else b"").decode("utf-8"))
-                        except (ValueError, UnicodeDecodeError):
-                            value = None
-                        if not isinstance(value, Pairs):
-                            missing[n] = "not a record"
-                        else:
-                            value = fields(value)
-                            sizes[n] = size(value)
-                            if n in keep:
-                                kept[n] = value
-                    if n >= last:
-                        break
+            with discover.access.open(path, "carry", "rb", progress=progress) as f:
+                if format == "array":
+                    decoder = json.JSONDecoder(object_pairs_hook=Pairs, parse_int=Literal,
+                                               parse_float=Literal, parse_constant=Literal)
+                    records = enumerate(jsonstream.array_items(jsonstream.text_reader(f), decoder), 1)
+                else:
+                    records = enumerate(f, 1)
+                broken = False
+                try:
+                    for n, value in records:
+                        if n in wanted:
+                            if format == "lines":
+                                try:
+                                    value = parse_json(value.removeprefix(b"\xef\xbb\xbf" if n == 1 else b"")
+                                                       .decode("utf-8"))
+                                except (ValueError, UnicodeDecodeError, RecursionError):
+                                    value = None
+                            if not isinstance(value, Pairs):
+                                missing[n] = "not a record"
+                            else:
+                                value = fields(value)
+                                sizes[n] = size(value)
+                                if n in keep and sizes[n] <= ROW_BYTES:
+                                    kept[n] = store(value)
+                        if progress and (n in wanted or n % 256 == 0):
+                            progress.tick(rows=f"{len(sizes)}/{len(wanted)}")
+                        if n >= last:
+                            break
+                except (ValueError, RecursionError):
+                    # The cited row, or a record before it, could not be decoded. Rows already read stay.
+                    broken = True
             for r in wanted:
                 if r not in sizes and r not in missing:
-                    missing[r] = "no such row"
+                    missing[r] = "not readable" if broken else "no such row"
         else:
-            last = max(wanted)
-            with open(path, "r", encoding="utf-8-sig", newline="") as f:
-                for n, raw in enumerate(csv_records(f, TOTAL_BYTES, ROW_BYTES)):
-                    if n == 0:
-                        header = TOO_BIG if raw is None else csv_values(raw)
-                    elif n in wanted:
-                        if raw is None:
-                            sizes[n] = ROW_BYTES + 1
-                        else:
-                            value = csv_values(raw)
-                            sizes[n] = size(value)
-                            if n in keep:
-                                kept[n] = value
-                    if n >= last:
-                        break
+            index = rowindex.Index(path, inputs.out, discover.access)
+            with discover.access.open(path, "carry", "rb", progress=progress) as f:
+                for start, offset, last in index.groups(wanted):
+                    f.seek(offset)
+                    for n, begin, raw in byte_records(f, TOTAL_BYTES, ROW_BYTES, wanted | {0}, start):
+                        index.note(n, begin)
+                        if n == 0:
+                            header = TOO_BIG if raw is None else csv_values(raw.decode("utf-8"))
+                        elif n in wanted:
+                            if raw is None:
+                                sizes[n] = ROW_BYTES + 1
+                            else:
+                                value = csv_values(raw.decode("utf-8"))
+                                sizes[n] = size(value)
+                                if n in keep and sizes[n] <= ROW_BYTES:
+                                    kept[n] = store(value)
+                        if progress and (n in wanted or n % 256 == 0):
+                            progress.tick(rows=f"{len(sizes)}/{len(wanted)}")
+                        if n >= last:
+                            break
+            index.save()
             for r in wanted:
                 if r not in sizes:
                     missing[r] = "no such row"
-    except (OSError, UnicodeDecodeError, ValueError, csv.Error):
+        if rowindex.identity(path) != source_key:
+            return {}, {r: "not readable" for r in wanted}, None, {}
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, csv.Error):
         return {}, {r: "not readable" for r in wanted}, None, {}
+    if progress:
+        progress.tick(rows=f"{len(sizes)}/{len(wanted)}")
     return sizes, missing, header, kept
 
 
-def carry(inputs, edges, rows):
+def carry(inputs, edges, rows, progress=None, disabled=False):
+    """The map's contents, preserving the offer order and both size limits in one evidence pass."""
+    if disabled:
+        order, past = offered(edges, rows)
+        for file in sorted({f for f, _ in order} | {f for f, _ in past}):
+            inputs.resolve(file)  # retain citation diagnostics and evidence bases, without opening any file
+        n = len(order) + len(past)
+        return {"limits": {"per_edge": PER_EDGE, "row_bytes": ROW_BYTES, "total_bytes": TOTAL_BYTES},
+                "disabled": True, "files": [],
+                "omitted": {"total": n, "by_reason": {"--no-contents": n} if n else {}}}
+    # Offer order can cross files and run backwards within one. Spool bounded candidate values to disk,
+    # then make the same global size decision without a second evidence read or keeping rejected rows.
+    inputs.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".carry-", dir=inputs.out) as scratch:
+        spool_path = Path(scratch) / "values.jsonl"
+        with spool_path.open("wb") as spool:
+            return _carry(inputs, edges, rows, spool_path, spool, progress)
+
+
+def _carry(inputs, edges, rows, spool_path, spool, progress):
     """The map's `contents`: the cited rows carried within the limits, and a count of the rest by reason."""
     order, past = offered(edges, rows)
     # Every cited file is located first, whatever the budget carries: the map records each evidence folder (and
@@ -298,13 +461,37 @@ def carry(inputs, edges, rows):
     by_file = {}
     for file, row in order:
         by_file.setdefault(file, set()).add(row)
-    # First pass: each file streamed once, keeping only each wanted row's size (or why it can't be carried) and
-    # its header's size. Nothing read is held past its own measurement.
-    measured = {}  # file -> ({row: size}, {row: reason}, header size or None)
+    reads = {}
     for file in sorted(by_file):
-        sizes, missing, header, _ = read_rows(inputs, file, by_file[file])
+        path = inputs.resolve(file)[0]
+        key = path.resolve() if path is not None else file
+        group = reads.setdefault(key, {"file": file, "rows": set(), "names": []})
+        group["rows"].update(by_file[file])
+        group["names"].append(file)
+    if progress:
+        first = next(iter(reads.values()), None)
+        file = first["file"] if first else None
+        progress.start("Carrying cited rows", path=(inputs.resolve(file)[0] or file.replace("\\", "/"))
+                       if first else inputs.root, file=f"{1 if first else 0}/{len(reads)}",
+                       rows=f"0/{len(first['rows']) if first else 0}")
+    # Scan once: keep sizes/reasons and addresses in the temporary spool, never rejected values in RAM.
+    measured = {}  # file -> (sizes, missing, header size, header address, row addresses)
+
+    def store(value):
+        offset = spool.tell()
+        spool.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n")
+        return offset
+
+    for i, group in enumerate(reads.values(), 1):
+        file, wanted = group["file"], group["rows"]
+        if progress:
+            progress.tick(path=inputs.resolve(file)[0] or file.replace("\\", "/"),
+                          file=f"{i}/{len(reads)}", rows=f"0/{len(wanted)}", bytes=(0, 0))
+        sizes, missing, header, kept = read_rows(inputs, file, wanted, keep=wanted, progress=progress, store=store)
         hsize = None if header is None else TOTAL_BYTES + 1 if header is TOO_BIG else size(header)
-        measured[file] = (sizes, missing, hsize)
+        header_offset = store(header) if header is not None and header is not TOO_BIG else None
+        for name in group["names"]:
+            measured[name] = (sizes, missing, hsize, header_offset, kept)
         del header
     omitted = {}
 
@@ -316,7 +503,7 @@ def carry(inputs, edges, rows):
     # Then the choice, in the offer order, from the sizes alone.
     total, chosen = 0, {}  # file -> rows to carry
     for file, row in order:
-        sizes, missing, hsize = measured[file]
+        sizes, missing, hsize, _, _ = measured[file]
         if row in missing:
             omit(missing[row])
             continue
@@ -328,24 +515,21 @@ def carry(inputs, edges, rows):
         else:
             total += cost
             chosen.setdefault(file, set()).add(row)
-    # Second pass: only the chosen rows are read again and kept, so what is held is at most TOTAL_BYTES, plus
-    # one record (or one JSON file) being read. A row that reads differently now is dropped, never kept over.
     out = []
-    for file in sorted(chosen):
-        rows_ = chosen[file]
-        sizes, _, header, kept = read_rows(inputs, file, rows_, keep=rows_)
-        same_header = (header is None) == (measured[file][2] is None) and header is not TOO_BIG
-        good = sorted(r for r in rows_ if same_header and r in kept and sizes.get(r) == measured[file][0][r])
-        for _ in rows_.difference(good):
-            omit("not readable")
-        if not good:
-            continue
-        entry = {"file": file}
-        if header is not None:
-            entry["header"] = header
-        entry["rows"] = [{"row": r, "values": kept[r]} if header is not None else {"row": r, "fields": kept[r]}
-                         for r in good]
-        out.append(entry)
+    spool.flush()
+    with discover.access.open(spool_path, "carry", "rb") as saved:
+        def restore(offset):
+            saved.seek(offset)
+            return json.loads(saved.readline())
+
+        for file in sorted(chosen):
+            _, _, hsize, header_offset, kept = measured[file]
+            entry = {"file": file}
+            if hsize is not None:
+                entry["header"] = restore(header_offset)
+            key = "values" if hsize is not None else "fields"
+            entry["rows"] = [{"row": r, key: restore(kept[r])} for r in sorted(chosen[file])]
+            out.append(entry)
     return {"limits": {"per_edge": PER_EDGE, "row_bytes": ROW_BYTES, "total_bytes": TOTAL_BYTES},
             "files": out,
             "omitted": {"total": sum(omitted.values()), "by_reason": dict(sorted(omitted.items()))}}
