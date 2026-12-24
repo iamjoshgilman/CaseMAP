@@ -1,52 +1,61 @@
-"""Ready-made saved views (casemap/1 `views`): the views the builder writes into the map for the viewer to offer.
+"""The Accounts the findings name (casemap/1 `views`): which card each name in the Findings Tracker's Accounts column
+means, written into the map.
 
 Standard library only. casemap.py loads this module by path and calls `read` once the edges and the story
 are built.
 
-A **Saved view** is a named set of filters on the case map. The viewer keeps one in its URL
-fragment (`casemap.html#view=...`), so a view is kept by copying the link; nothing is saved anywhere. The
-builder writes these ready-made ones, each built from the map alone, deterministically, with no inference:
+These records were once ready-made **Saved views**, which the viewer offered in its panel: a "Story only" view and a
+footprint for each Account. Each opened the whole map, a hairline on a big case, and every case now opens on its story,
+so the viewer offers none (#184) and the builder writes no Story only view. The footprint records stay, in the
+shape they had, because they are the map's record of which Account a finding means: the story's map gives each of
+those Accounts a card of its own (viewer.html), and the project's checks hold them to the tracker and to
+docs/merges.md. Their `name`, `description` and `state` say what the view showed; no view is made from them. Each is
+built from the map alone, deterministically, with no inference:
 
-- **Story only**: the Story layer and nothing else. Its state turns the Story only toggle on, and the
-  Failures toggle on when a Story edge is a failure, so the whole path shows (a failed logon the findings
-  cite is part of it). Written when the map has a Story edge.
 - **Footprint**, one per Account named in the Findings Tracker's Accounts column (`;`-separated), in any
   finding, a story step or not (one with no Supporting Events still names its accounts). A withdrawn finding
   (Status `withdrawn`) names nothing: the Findings Tracker keeps its row only to record that it
-  was wrong. Everywhere the Account signed in or logged on, and what it touched: every edge into or out of
+  was wrong. Everywhere the Account signed in or logged on, what it touched, and the hosts it did something on (its
+  activity edges, which are no logons; the description says so when it has nothing else): every edge into or out of
   its node, and nothing else (its `focus`). The time range is the span of those edges, and Failures is on
   when one of them is a failure, so a password spray's attempts show. A name matches an Account node when it
-  is the node's label or one of its merged members' names, exactly as written: CaseMAP doesn't decide that
+  is the node's label or one of its merged members' names under names.py's comparison rules. Local names
+  need a trailing (host) or the finding's Hosts; each matching host gets its own footprint. CaseMAP doesn't decide that
   CORP\\jsmith is jsmith@example.com, an aliases.csv row does (docs/merges.md). Names that resolve to the
   same node make one footprint, named
   after the first. Footprints are ordered by the first finding that names them, in the story's order
   (First Seen, then Finding ID, then tracker row).
 
 A name that matches no Account on the map is counted in views.skipped as "account not on the map" (an
-account named in a finding whose rows drew no edge, say) and gets no view; a name that matches more than one
-(two unmerged nodes holding it) is counted as "account name on several nodes" and gets none either, rather
-than a guess at which. Each distinct name is counted once.
+account named in a finding whose rows drew no edge, say) and gets no record; a name that matches more than one
+(two unmerged ordinary nodes holding it) is counted as "account name on several nodes" and gets none either, rather
+than a guess at which. A local name with no host context says "account host missing", even when one card fits. A name
+that means an on-host account, when only a cloud account has it, says "only a cloud account has the name". Whole evidence
+names take precedence over host annotations. Each distinct name is counted once.
 
-View ids are deterministic and refer to nodes by their ids, so a link to a view survives a rebuild of the
-same case: "story-only", and "footprint:" followed by the Account's node id.
+Ids are deterministic and refer to nodes by their ids: "footprint:" followed by the Account's node id. A link made
+when these were views names one (`#view=footprint:...`, or `#view=story-only`); the viewer opens the story for it.
 """
 
 import csv
 import re
+import importlib.util
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("casemap_names", Path(__file__).with_name("names.py"))
+names = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(names)
 
 COL_ID = "Finding ID"
 COL_ACCOUNTS = "Accounts"
 COL_STATUS = "Status"
 COL_FIRST = "First Seen (UTC)"
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
-
-STORY_ONLY = "story-only"
-NOT_ON_MAP = "account not on the map"
-SEVERAL = "account name on several nodes"
+NAME_PREFIX = "Footprint: "  # a record's name, as it was when it was a view
 
 
 def tracker_accounts(findings):
-    """[(Finding ID, the names in its Accounts column as written, in order)] for every finding that names an
+    """[(Finding ID, Accounts names as written, Hosts)] for every finding that names an
     account, whether or not it became a story step: a row with a Finding ID (the first row for an id wins)
     that isn't withdrawn. Ordered as the story orders findings: First Seen (a row without a readable one
     after those with), then Finding ID, then tracker row. No tracker, or no Accounts column: none. findings:
@@ -65,40 +74,11 @@ def tracker_accounts(findings):
         seen.add(fid)
         if get(COL_STATUS).lower() == "withdrawn":
             continue
-        names = [p.strip() for p in (row.get(COL_ACCOUNTS) or "").split(";") if p.strip()]
-        if names:
+        named = (row.get(COL_ACCOUNTS) or "").strip()
+        if named:
             first = get(COL_FIRST)
-            found.append(((first if TIME_RE.match(first) else "~", fid, n), fid, names))
-    return [(fid, names) for _, fid, names in sorted(found, key=lambda x: x[0])]
-
-
-def account_index(nodes):
-    """Name -> the Account node ids it names: each node's label and its members' names, as written."""
-    index = {}
-    for n in nodes:
-        if n["type"] != "Account":
-            continue
-        names = {n["label"]} | {m["name"] for m in n.get("members", [])}
-        for name in names:
-            index.setdefault(name, set()).add(n["id"])
-    return index
-
-
-def story_only(edges):
-    story = [e for e in edges if e["layer"] != "environment"]
-    if not story:
-        return None
-    state = {"story_only": True}
-    fails = any(e["result"] == "failure" for e in story)
-    if fails:
-        state["failures"] = True
-    return {
-        "id": STORY_ONLY, "kind": "story-only", "name": "Story only",
-        "description": "Story edges only: the actor's path from the Master Timeline" +
-                       (", failed attempts included" if fails else "") +
-                       ". Environment edges are hidden and their cards dimmed.",
-        "state": state,
-    }
+            found.append(((first if TIME_RE.match(first) else "~", fid, n), fid, named, names.split(get("Hosts"))))
+    return [(fid, named, hosts) for _, fid, named, hosts in sorted(found, key=lambda x: x[0])]
 
 
 def footprint(node, names, findings, edges):
@@ -113,11 +93,20 @@ def footprint(node, names, findings, edges):
     if fails:
         state["failures"] = True
     name = names[0]
+    host_text = (" (" + ", ".join(node["account_hosts"]) + ")"
+                 if node.get("account_hosts") and not re.search(r"\s\([^()]+\)$", name) else "")
     n = len(mine)
+    # what its edges say, and no more: an activity edge is neither a logon nor a sign-in
+    active = any(e["kind"] == "activity" for e in mine)
+    if active and all(e["kind"] == "activity" for e in mine):
+        shows = "the hosts it did something on. The map has no logon or sign-in by it"
+    else:
+        shows = ("where it signed in or logged on from, " + ("what it reached, and the hosts it did something on"
+                                                             if active else "and what it reached"))
     return {
-        "id": f"footprint:{node_id}", "kind": "footprint", "name": f"Footprint: {name}",
+        "id": f"footprint:{node_id}", "kind": "footprint", "name": NAME_PREFIX + name + host_text,
         "description": f"Edges into or out of {name}" + (f" (drawn as {node['label']})" if node["label"] != name else "") +
-                       ": where it signed in or logged on from, and what it reached. "
+                       f": {shows}. "
                        f"{n} edge{'s' if n != 1 else ''}" + (f", {fails} failed" if fails else "") +
                        f". Named in {', '.join(findings)}.",
         "account": node_id, "names": names, "findings": findings,
@@ -125,53 +114,51 @@ def footprint(node, names, findings, edges):
     }
 
 
-def read(findings, casemap):
-    """The `views` section: {"ready": [...], "skipped": {"total", "by_reason"}}."""
+def read(findings, casemap, users=()):
+    """The `views` section: {"ready": [...], "skipped": {"total", "by_reason"}}. users: the timeline's User cells."""
     edges = casemap["edges"]
     ready, skipped = [], {}
-    view = story_only(edges)
-    if view:
-        ready.append(view)
 
     accounts = tracker_accounts(findings)
-    index = account_index(casemap["nodes"])
-    order, names, findings = [], {}, {}
+    index = names.AnalystAccounts(casemap["nodes"])
+    in_timeline = names.written_keys(users)
+    by_id = {n["id"]: n for n in casemap["nodes"]}
+    order, held_names, findings = [], {}, {}
     seen_names = set()
-    for fid, named in accounts:
-        for name in named:
-            ids = index.get(name, set())
-            if len(ids) != 1:
+    for fid, named, hosts in accounts:
+        for name, hits, reason in index.tracker(named, hosts, in_timeline):
+            ids = set(hits)
+            if reason:
                 if name not in seen_names:
-                    reason = NOT_ON_MAP if not ids else SEVERAL
                     skipped[reason] = skipped.get(reason, 0) + 1
                 seen_names.add(name)
                 continue
             seen_names.add(name)
-            nid = next(iter(ids))
-            if nid not in names:
-                order.append(nid)
-                names[nid], findings[nid] = [], []
-            if name not in names[nid]:
-                names[nid].append(name)
-            if fid not in findings[nid]:
-                findings[nid].append(fid)
-    by_id = {n["id"]: n for n in casemap["nodes"]}
+            for nid in sorted(ids):
+                if nid not in held_names:
+                    order.append(nid)
+                    held_names[nid], findings[nid] = [], []
+                if name not in held_names[nid]:
+                    held_names[nid].append(name)
+                if fid not in findings[nid]:
+                    findings[nid].append(fid)
     for nid in order:
-        view = footprint(by_id[nid], names[nid], findings[nid], edges)
+        view = footprint(by_id[nid], held_names[nid], findings[nid], edges)
         if view:
             ready.append(view)
     return {"ready": ready, "skipped": {"total": sum(skipped.values()), "by_reason": dict(sorted(skipped.items()))}}
 
 
 def summary(section):
-    """The report's views lines."""
+    """The report's lines on the Accounts the findings name: those with a card, and how many names have none, by
+    reason. They name no view: the viewer offers none to pick (#184)."""
     if not section:
         return []
     lines = []
     if section["ready"]:
-        lines.append("views: " + ", ".join(v["name"] for v in section["ready"]))
+        lines.append("accounts named in findings: " + ", ".join(v["name"][len(NAME_PREFIX):] for v in section["ready"]))
     sk = section["skipped"]
     if sk["total"]:
         reasons = ", ".join(f"{r}: {n}" for r, n in sk["by_reason"].items())
-        lines.append(f"views skipped {sk['total']} account names ({reasons})")
+        lines.append(f"accounts named in findings, skipped {sk['total']} name{'s' if sk['total'] != 1 else ''} ({reasons})")
     return lines

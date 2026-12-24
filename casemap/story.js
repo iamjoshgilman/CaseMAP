@@ -8,6 +8,8 @@
 // the walk-through says why and offers to reveal it rather than showing nothing.
 var CaseMapStory = (function () {
   "use strict";
+  // a line's occurrences are read a value at a time (data.js), whichever format the map is in
+  var D = typeof CaseMapData !== "undefined" ? CaseMapData : require("./data.js");
 
   // Is occurrence `index` of an edge shown through `view` (the edge as the filters see it, or null)? Membership in
   // the rows the view took in, nothing else.
@@ -19,7 +21,8 @@ var CaseMapStory = (function () {
   // "failures" (a failed line while the failures toggle is off), "time" (outside the time range [from, to]),
   // "phase" (more.phase chosen and the row is of another, or of none), "story-only" (an Environment line while
   // Story only is on) and "focus" (more.focus names cards and the line touches none of them; a hop counts as its
-  // Account's). ["filter"] when none applies: some other filter hid it, and Reveal can't say which.
+  // Account's). ["filter"] when none applies: some other filter hid it, and Reveal can't say which. occ: the
+  // occurrence's {time, phase}.
   function hiddenReasons(edge, occ, range, showFailures, more) {
     more = more || {};
     var out = [];
@@ -49,8 +52,9 @@ var CaseMapStory = (function () {
     var out = { total: 0, shown: 0, edges: [], hidden: [], reasons: {}, times: [], phase: (more && more.phase) || "" };
     var lit = {};
     step.occurrences.forEach(function (ref) {
-      var e = edgeById[ref.edge], occ = e && e.occurrences[ref.index];
-      if (!occ) return;
+      var e = edgeById[ref.edge];
+      if (!e || !D.has(e, ref.index)) return;
+      var occ = { time: D.time(e, ref.index), phase: D.phase(e, ref.index) };
       out.total += 1;
       out.times.push(occ.time);
       if (occurrenceShown(ref.index, viewOf(e.id))) {

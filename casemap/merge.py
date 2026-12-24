@@ -1,8 +1,10 @@
 """Merges: several names for one identity drawn as one Account. Standard library only.
 
-Only two things merge Accounts (docs/merges.md has the full rules and why):
+Automatic rules and the analyst's assertions merge Accounts (docs/merges.md has the full rules and why):
 
 - An automatic merge, when the evidence makes it certain:
+  - `windows-account`: the same Windows name with ASCII case aside, on the same host for local names.
+    names.py supplies the fixed built-in prefix equivalents and conservative local scope.
   - `upn`: the same UPN, compared with ASCII letters case-folded and nothing else changed. A name is
     a UPN only if it has the shape `local@domain.tld` (one `@`, no whitespace, `\\` or `/`, and a
     domain of two or more non-empty dot-separated labels, so no leading, trailing or doubled dot).
@@ -22,15 +24,18 @@ user principal name) and `object_id=`; this module sees only those facts and the
 
 import csv
 import re
-import string
+import importlib.util
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("casemap_names", Path(__file__).with_name("names.py"))
+names = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(names)
 
 COL_GROUP, COL_NAME, COL_NOTE = "Group", "Name", "Note"
 COLUMNS = (COL_GROUP, COL_NAME, COL_NOTE)
 REQUIRED = (COL_GROUP, COL_NAME)
 
-ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 GUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
-NOT_IN_UPN = set("\\/@")
 
 
 class AliasError(Exception):
@@ -39,16 +44,7 @@ class AliasError(Exception):
 
 def upn_key(name):
     """The comparison key for a UPN-shaped name (ASCII letters lowered), or None if it isn't one."""
-    if not isinstance(name, str):
-        return None
-    local, sep, domain = name.partition("@")
-    if not sep or not local or not domain:
-        return None
-    if any(c.isspace() or c in NOT_IN_UPN for c in local + domain):
-        return None
-    if len(domain.split(".")) < 2 or any(not label for label in domain.split(".")):
-        return None
-    return name.translate(ASCII_LOWER)
+    return names.upn_key(name)
 
 
 def object_id_key(value):
@@ -118,8 +114,10 @@ def plan(aliases, accounts, labels, first_seen):
     joins = {i: [] for i in ids}
 
     # Automatic merges.
-    by_upn, by_oid = {}, {}
+    by_upn, by_oid, by_windows = {}, {}, {}
     for i in ids:
+        for key in accounts[i].get("windows", ()):
+            by_windows.setdefault(key, []).append(i)
         for upn in sorted(accounts[i]["upns"]):
             key = upn_key(upn)
             if key:
@@ -128,6 +126,11 @@ def plan(aliases, accounts, labels, first_seen):
             key = object_id_key(oid)
             if key:
                 by_oid.setdefault(key, []).append((i, oid))
+    for group in by_windows.values():
+        if len(group) > 1:
+            for i in group:
+                union(group[0], i)
+                joins[i].append({"by": "automatic", "rule": "windows-account"})
     for group in by_upn.values():
         group = sorted(set(group))
         if len(group) > 1:
@@ -150,9 +153,9 @@ def plan(aliases, accounts, labels, first_seen):
     skips = []
     if rows is not None:
         report = {"aliases": {"file": aliases.rel, "rows": len(rows)}, "skipped": []}
-        by_name = {}
-        for i in ids:
-            by_name.setdefault(labels[i], []).append(i)
+        alias_index = names.AnalystAccounts([
+            {"id": i, "type": "Account", "label": labels[i],
+             **({"account_hosts": [accounts[i]["host"]]} if accounts[i].get("host") else {})} for i in ids])
         auto_root = {i: find(i) for i in ids}
         name_group = {}   # name -> (group, row): one name joins one Account
         root_group = {}   # automatic Account root -> (group, row, name)
@@ -176,10 +179,11 @@ def plan(aliases, accounts, labels, first_seen):
                 raise AliasError(f"{aliases.rel} rows {r0} and {row} put {name!r} in two groups "
                                  f"({g0!r} and {group!r}); a name can join only one Account")
             name_group.setdefault(name, (group, row))
-            if name not in by_name:
+            matched = alias_index.aliases(name)
+            if not matched:
                 not_used(row, name, "not in the evidence")
                 continue
-            for i in by_name[name]:
+            for i in matched:
                 root = auto_root[i]
                 if root in root_group and root_group[root][0] != group:
                     g0, r0, n0 = root_group[root]
@@ -212,6 +216,8 @@ def plan(aliases, accounts, labels, first_seen):
                 assert joins[i], f"{i} merged without a join"
                 for adapter in sorted(accounts[i]["adapters"]):
                     out.append({"id": i, "name": labels[i], "adapter": adapter, "joined": joins[i]})
+                    if accounts[i].get("host"):
+                        out[-1]["host"] = accounts[i]["host"]
             members[rep] = sorted(out, key=lambda m: (m["name"], m["adapter"], m["id"]))
     return target, members, report, skips
 

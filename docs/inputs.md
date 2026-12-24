@@ -14,10 +14,11 @@ what it's called, because cases are laid out every way and their documents vary.
 | --- | --- | --- | --- |
 | Master Timeline | the Story layer | a CSV header with its required fields | `Work\deliverables\Master_Timeline.csv` |
 | Host Scope | hosts and roles | a CSV header with its required fields | `Work\deliverables\Host_Scope.csv` |
-| IOC List | indicators that badge nodes | a CSV header with its required fields | `Work\deliverables\IOC_List.csv` |
+| IOC List | indicators, marked on the nodes they match and where the timeline names them | a CSV header with its required fields | `Work\deliverables\IOC_List.csv` |
 | Findings Tracker | the walk-through | a CSV header with its required fields | `Work\deliverables\Findings_Tracker.csv` |
 | aliases | the analyst's merges | a CSV header of exactly `Group`, `Name`, optional `Note` | `aliases.csv` in the output folder |
-| Entra sign-ins | the Environment layer (many files) | a `.json` or `.jsonl` file holding an array of sign-in records, or JSON Lines whose first lines are sign-in records; format decided by content | anywhere |
+| Entra sign-ins | the Environment layer (many files) | a `.json` or `.jsonl` file holding an array of sign-in records, JSON Lines whose first lines are sign-in records, a Log Analytics query response with sign-in columns, or a `.csv` whose header is the Entra portal's ([its columns](entra-signins.md#the-portals-csv)) or a Log Analytics sign-in table's ([its columns](entra-signins.md#a-table-saved-as-csv)); the JSON format is decided by content | anywhere |
+| Azure VM list | which hosts are Azure VMs (one file or more) | a `.json` file holding an array of virtual machines, as `az vm list` writes it | anywhere |
 
 Only the Master Timeline is required. Any other role may be absent; the map is built without it.
 
@@ -28,6 +29,9 @@ header has any of its names, compared with letters case-folded and spaces, `_` a
 `event_id` and `Event ID` are one name. A file is a candidate for a role when every **required** field is found;
 other columns are ignored. A field takes the first of its names the header has (the standard name first), and
 a column serves one field only.
+
+The timeline's Artifact and Event ID together say whether a logon worked, so the Artifact should start with the log's
+name where it can, as in `Security 4624 type 3` or `Application 18456` (`docs/reference.md`, "Whether a logon worked").
 
 | Role | Field (required **bold**) | Also known as |
 | --- | --- | --- |
@@ -67,6 +71,7 @@ a column serves one field only.
 | | Last Seen (UTC) | Last Seen, Last Observed, End (UTC), End |
 | | Status | State |
 | | Accounts | Account, Users |
+| | Hosts | Host, Hostnames, Host Names |
 | aliases | **Group**, **Name**, Note | (none: the analyst's own format, and no other columns) |
 
 The values are always read as written; only the column a value comes from is decided here. The map records each
@@ -125,12 +130,15 @@ When none qualifies, a file at the conventional location, or else with the conve
 the builder says which columns it lacks rather than drawing without it. For a role left with no file, the report
 names the near misses: files that hold at least two thirds of what it needs, and what each lacks.
 
-Nothing is picked silently. The report prints each role and the file taken and why, then one line counting the
-other files that also read as that role:
+Nothing is picked silently. The report prints each role and the file taken and why, then how many other files also
+read as that role, the folders they are in, and how they compare with the one taken
+([the build report](reference.md#the-build-report)):
 
 ```
   Master Timeline: Work/deliverables/Master_Timeline.csv (discovery: 26 files read as a Master Timeline; picked by the conventional location)
     25 other files also read as a Master Timeline and were not used: --list-candidates shows them
+      in Work/runs/run-01, Work/runs/run-02, Work/runs/run-03 and 22 more folders
+      compared with the one used: 3 same contents; 22 older, fewer rows
 ```
 
 When no file is at the conventional location, so a weaker rule decided, the report also names up to three of the
@@ -139,13 +147,105 @@ closest runners-up, and counts any beyond those:
 ```
 inputs: walked 15 files in 11 folders (0 folders pruned, 0 links out of the case skipped)
   Master Timeline: Notes/Analysis/timeline final.csv (discovery: 2 files read as a Master Timeline; picked by the shallowest path)
-    also saw Notes/Old/drafts/Master_Timeline (old).csv: also reads as a Master Timeline; lost the tie-break (deeper)
+    also saw Notes/Old/drafts/Master_Timeline (old).csv: also reads as a Master Timeline; lost the tie-break (deeper); older, 5 rows fewer
   Host Scope: Lists/hosts in scope.csv (discovery: the only file whose header reads as a Host Scope)
   ...
 ```
 
 `--list-candidates` prints every other file, one line each, instead of the count. The map records every candidate
 either way, in `inputs`, which the viewer shows under Case details › Inputs.
+
+## The Azure VM list
+
+`az vm list > vms.json` lists a subscription's virtual machines. Any name and folder will do. An array is one when
+one of its first 100 complete values within the first 64 KiB is a VM: its `type` is
+`Microsoft.Compute/virtualMachines` (ASCII case aside), and its `name`, `id` and `vmId` are text and not blank
+(`az resource list` has no `vmId`, so it isn't one).
+
+The same VMs are read in the three shapes Microsoft's tools write them in:
+
+| Written by | Shape |
+| --- | --- |
+| `az vm list` | an array; `vmId` and `osProfile` beside `name`, and a `resourceGroup` |
+| the REST API, `az rest` | `{"value": [...]}`, pages one after another too; `vmId` and `osProfile` under `properties`; no `resourceGroup`, which is then read from the `id` |
+| `Get-AzVM \| ConvertTo-Json` | names with a capital (`VmId`, `OSProfile.ComputerName`), and `ResourceGroupName` |
+
+A REST list whose last page still has a `nextLink` stopped before the end of the list: its VMs are read, the file is
+marked `more_pages`, and the report says VMs are missing. An error response where a page would be (an object with
+`error` and no `value`, which a request that failed leaves) is passed over, first, last or between pages: the pages
+around it are read, the file says how many there were (`error_pages`), and the report says the VMs they would hold are
+missing. Any other object with no `value` array among the pages stops the read there, and the list is reported as
+damaged at that record.
+
+**A file that holds VMs and isn't read.** A JSON file with a record whose `type` is `Microsoft.Compute/virtualMachines`
+that is none of the shapes above is named under "check first", with what is wrong, and nothing of it is read:
+
+| The file | The report says |
+| --- | --- |
+| records with no `vmId`, `name` or `id` (`az resource list` has no `vmId`) | `its records have no vmId`, naming each of the three that the first such record lacks |
+| a list under another name than `value` (`{"virtualMachines": [...]}`) | ``its list is under `virtualMachines`, where a list response holds it under `value` `` |
+| an array of list responses (`[{"value": [...]}]`) | `it is an array of list responses, which are read one after another` |
+| one VM's record at the top (`az vm show`), or records one to a line | ``its record is not in an array, or in a list response's `value` `` |
+| anything else | `not in a shape that is read` |
+
+Only the file's first 64 KiB is looked at for this, so a record cut off there gets the last line. When the manifest
+sets `azure_vms`, no other file is guessed at.
+
+Names compare with letter case aside. `Get-AzVM`'s output is not documented field by field: what is read of it is the
+names above, and a record without them is not a VM. An array with a sign-in before its first VM is sign-ins. Every
+list found is read, so one per subscription is fine. A record that isn't a VM keeps its place in the row count and is
+counted as skipped. A list damaged part way keeps the VMs before the damage, and the report says so.
+
+CaseMAP reads each VM's `id`, `name`, `osProfile.computerName` and `resourceGroup`, and carries nothing else of the
+record. What they do is in `docs/zones-and-iocs.md`. Keep the default output. A `--query` that drops `type`, `name`, `id`
+or `vmId`, a table, or one VM on its own (`az vm show`) isn't recognised. The report's
+inputs section lists what was read, so a list that isn't there wasn't. What Windows tools write is read as it is
+([Text encodings](#text-encodings)).
+
+## Text encodings
+
+Windows PowerShell 5.1 writes `>` and `Out-File` output in UTF-16 with a byte order mark
+([about_Character_Encoding](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding?view=powershell-5.1)),
+and its `Set-Content` writes the system's ANSI code page, Windows-1252 on a Western system. Which encoding the Azure CLI
+itself writes on Windows no Microsoft page found says; a file is read by its bytes whatever wrote it. Every CSV and JSON
+file the builder reads, an input or a cited one, is read in one encoding from its first byte to its last:
+
+1. **UTF-16**, little or big endian, when it starts with that byte order mark. Without one, when its first 64 bytes
+   can be nothing else: at least two characters, every one an ASCII character with a zero byte on the same side of
+   it. That side gives the byte order.
+2. **UTF-8**, with or without a mark, when all that is read of it is UTF-8.
+3. **Windows-1252**, when it isn't UTF-8 and all of it reads cleanly as Windows-1252.
+4. **UTF-8, damaged**, otherwise. The records before the damage are kept and the file is marked incomplete, as below.
+
+Nearly any bytes can be read as Windows-1252, so a file is only taken for it when:
+
+- it holds none of the five bytes Windows-1252 leaves undefined (81, 8D, 8F, 90 and 9D), and no control character but tab,
+  line feed and carriage return;
+- it holds no UTF-8 character. One beside a byte that isn't UTF-8 means a damaged UTF-8 file, whose good names would
+  turn to nonsense;
+- its JSON parses: an array or query response to its end with nothing after it, and in JSON Lines each line that isn't
+  plain ASCII. A CSV has no such test.
+
+The report says `read as Windows-1252` or `read as UTF-16` under the file, and the map says so in `encoding`: on the
+source, on an Azure VM list, on the case's own lists under `inputs`, and on each file whose cited rows it carries. The
+viewer shows it under Case details and above an opened row. Rows, lines and record numbers don't depend on the encoding,
+and the byte an incomplete file gives is the file's own.
+
+A UTF-8 file is still read once. The first byte that isn't UTF-8 can be anywhere, so it is met during that read: the
+whole file is then checked, what was read so far is dropped, and a Windows-1252 file is read again from its start.
+
+What this can't tell:
+
+- A stray byte in a file that is otherwise plain ASCII, such as one `FF` in a name, looks like a Windows-1252 letter (`ÿ`).
+  The file is read that way and says so.
+- Two Windows-1252 characters side by side can form a UTF-8 character (`É` before a closing curly quote). Such a file is
+  treated as damaged, and so is a Windows-1252 JSON file that is cut off. Save it again as UTF-8.
+- UTF-16 without its mark is read only when it plainly is UTF-16 (rule 1). One whose first characters aren't all ASCII
+  isn't read, since its byte order would be a guess: a JSON file that looks like it is named in the report with that
+  reason; a CSV isn't recognised. Save it again with the mark, or as UTF-8.
+- Other code pages aren't detected: a file in one (Windows-1250, say) that passes the tests above is read as
+  Windows-1252, and its accented letters can be wrong.
+- The inputs manifest is read as UTF-8 or as UTF-16 with its mark, never as Windows-1252.
 
 ## Telling it instead
 
@@ -161,7 +261,7 @@ Discovery is the last word only when nothing else speaks. In order:
 
 The manifest names each role's file relative to the case root, and optionally the header column for each field. A
 role set to `null` is absent (the case has none, whatever discovery would find). `entra.files` replaces discovery
-for the Entra logs.
+for the Entra logs, and `azure_vms.files` for the Azure VM lists; either set to `null` reads none.
 
 ```json
 {
@@ -173,6 +273,18 @@ for the Entra logs.
   "entra": {"files": ["Cloud/signins-interactive.json"]}
 }
 ```
+
+### Setting the case window
+
+The case window is the timeline's span, and coverage is judged against it. When a few early or late rows stretch it, or the
+case has an agreed period, set it:
+
+```json
+{"format": "casemap-inputs/1", "case_window": {"first": "2026-11-01 00:00:00", "last": "2026-11-09 00:00:00"}}
+```
+
+Both ends are UTC, written `yyyy-MM-dd HH:mm:ss`, and `first` is no later than `last`. Coverage is then judged against that
+window, and the report says so, gives the timeline's own span and counts the rows outside. No row is dropped.
 
 The builder checks the manifest strictly and stops on any problem, naming every one at once: an unknown key or
 field, a path that isn't relative to the root or leaves it, a file that doesn't exist, a column that isn't in the
@@ -187,30 +299,46 @@ The root is walked once, with `os.scandir`, never following a link out of the ro
 - **Opened:** only `.csv` files (their first line, at most 64 KiB) and `.json` or `.jsonl` files (their first
   64 KiB). That prefix is read once. The format it decides is kept with the file and reused for the rest of the
   build, including the carry pass, until the file's size or modified time changes. Both JSON suffixes use the
-  same content test: after a leading UTF-8 BOM and whitespace, `[` selects a top-level array and `{` selects
-  JSON Lines. A top-level object is JSON Lines, not a wrapper around an array, so a download shaped
-  `{"value": [...]}` is not read as sign-ins. Arrays go to the Entra adapter. Within the prefix, an array is
-  sign-ins when one of its first 100 complete values has the sign-in shape, `createdDateTime` and `ipAddress`
-  or `status`. A hundred complete values that are not, or an array that ends, is other JSON and is not read
-  further. Recognition never reads past that 64 KiB. When the prefix cuts the first record off, the complete
+  same content test: after a leading byte order mark and whitespace, `[` selects a top-level array and `{` selects
+  JSON Lines. Two objects are read as what they wrap. One is a Microsoft Graph or REST list response,
+  `{"value": [...]}`, when the items of its `value` are sign-ins or VMs: it is read as that array, and so are pages of
+  it saved one after another. The other is a Log Analytics query response, an object whose
+  `tables` each have `columns` and `rows`: it is sign-ins when a table whose columns the prefix holds has the
+  sign-in shape, and other JSON when none does. Arrays go to the Entra adapter, Azure VM lists aside. Within the
+  prefix, an array is
+  sign-ins when one of its first 100 complete values has the sign-in shape: `createdDateTime` and `ipAddress`
+  or `status` (Graph's names), or `CreatedDateTime` and `IPAddress` or `ResultType` (Log Analytics' columns; see
+  [what is read of them](entra-signins.md#log-analytics-exports)). A hundred complete values that are not, or an
+  array that ends, is other JSON and is not read
+  further. An array one of those values shows to be Azure VMs is an Azure VM list (below).
+  Recognition never reads past that 64 KiB. When the prefix cuts the first record off, the complete
   top-level keys already in the prefix decide it, by that same test. A key inside a nested object or array, or
   text inside a string value, does not count. If those keys are a sign-in, the normal input read takes the file.
-  If they are not, the file is not read: the report names it, says the first record is larger than 64 KiB, and
-  says the manifest can name it as sign-ins. A later record cut off the same way is named and not read. A
-  discovered file is read as an input only when its decision is sign-ins. Every other decision, including a
-  broken array of any size and any decision added later, stops at the prefix and the report says why. A broken
-  array is named as an unreadable JSON file, and the build continues. A value the decoder cannot return
+  If they are not, the file is not read. When something in the part read, or its name, looks like a sign-in, the
+  report names it and says the manifest can name it as sign-ins. Otherwise it is counted. A later record cut off
+  the same way is treated alike. A
+  discovered file is read as an input only when its decision is sign-ins or Azure VMs. Every other decision, including a
+  broken array of any size and any decision added later, stops at the prefix. A broken
+  array is an unreadable JSON file, and the build continues. A value the decoder cannot return
   (invalid JSON, a number it will not convert, or nesting deeper than it can walk) is that same unreadable
   file when recognition sees it. On a later record of a sign-in array the file is named as incomplete:
-the records before it are kept, and the report says the rest was not read. A byte that isn't UTF-8 after the
+the records before it are kept, and the report says the rest was not read. A byte that isn't text after the
 array has ended is reported too, and loses no record. A JSON Lines file skips only
 that line. It does not stop the build.
   A file the manifest names is the only other read, whatever the prefix says. For JSON Lines the first 3 non-blank lines must each be a JSON object
   with the sign-in shape; a line cut off at 64 KiB isn't judged. A discovered JSON Lines file is read only when
-  that decision is sign-ins. Files that hold neither format or are unreadable are named in the build report
-  with their reason. Other JSON arrays and JSON Lines are counted together as "N other JSON files, not sign-ins",
-  without listing their names. When the manifest sets `entra`, the report covers only its named files (none for
-  `entra: null`), leaving out discovery's rejections and counts.
+  that decision is sign-ins. Every JSON file not read as sign-ins is counted in one line of the build report
+  ("N other JSON files not read as sign-ins"), and `--list-candidates` names each with its reason. One that is
+  unreadable or cut off but looks like sign-ins is named without it, and so is one that holds the fields of a sign-in in a
+  shape that isn't read (an array of response pages, a wrapper with another name than `value`). One that holds
+  virtual machines and isn't a VM list that is read is named too ([above](#the-azure-vm-list)). When the manifest sets
+  `entra`, the report covers only its named files (none for `entra: null`), leaving out discovery's rejections and counts.
+  A `.csv` whose header has the columns of the Entra portal's sign-in download, or of a Log Analytics sign-in table,
+  is read as sign-ins, and is never a case list or a near miss for one, whatever it is called. One whose header reads
+  as a case list is that list, and so is one a flag or the manifest gives to a role. A CSV with most of the portal's
+  columns, or with `signin` in its name, or one that looks like the table and lacks a column it needs, is named in the
+  report with the columns it lacks ([the portal's columns, and when a file is reported](entra-signins.md#finding-it);
+  [the table's](entra-signins.md#a-table-saved-as-csv)).
   Nothing else is ever opened:
   disk images, memory and archives (E01, vmdk, raw, mem,
   zip and the like) are listed by name and left alone.
@@ -238,9 +366,10 @@ On a synthetic root of 205,000 files in 2,000 folders it takes about a second.
 ## Citations
 
 A citation's file (`Collection-DC01\Parsed\csv\EventLogs\DC01_EventLogs.csv : 4`) is looked up relative to each
-base: the case root, `<root>\Parsed` (as before), and every folder under which the walk saw a file at that
-relative path. Every citation is looked up, whether or not its row fits the carrying budget, and every folder one
-resolved in is recorded (`inputs.evidence`). The bases where a real file exists are kept:
+base: the case root and `<root>\Parsed` (as before). A path with no `..` also searches every folder under which
+the walk saw a file at that relative path. Every citation is looked up, whether or not its row fits the carrying
+budget, and every folder one was found under is recorded (`inputs.evidence`). For a citation with `..` that is the
+folder its file is in, not the one the lookup started from. The bases where a real file exists are kept:
 
 - one real file: the citation resolves, and its row can be carried;
 - several distinct real files: the citation is **ambiguous**. It is reported (the report, `inputs.ambiguous`, the
@@ -249,7 +378,8 @@ resolved in is recorded (`inputs.evidence`). The bases where a real file exists 
 
 A citation's row is the row in its file: in a CSV, the data row after the header (1 the first); in a JSON array, the
 record's place (1 the first); in JSON Lines, the record's **line number** (1 the first line, blank lines counted,
-lines split at `\n`). This follows the content, whatever the suffix: `Logs\signins.json : 12` is line 12 when that
+lines split at `\n`); in a Log Analytics query response, the row's place (1 the first, counted on through all its
+tables). This follows the content, whatever the suffix: `Logs\signins.json : 12` is line 12 when that
 file holds JSON Lines, and `Logs\signins.jsonl : 12` is array item 12 when that file holds an array. Discovery,
 the sign-in adapter, carried rows and citation checks share the same format rule.
 
@@ -263,10 +393,21 @@ names it. Every name the builder looks for itself goes the same way: the default
 `WORK\CASEMAP` is the one used), the `aliases.csv` in it, `casemap.inputs.json`, and `Parsed` in a citation's text.
 Two folders or files that differ only in case, where the builder needs one, stop the build with both named.
 
-An absolute path, a `..` or a drive letter is never looked up. A file whose real path leaves the real case root is
-never read. Nothing in the output folder is evidence, and neither is a file the builder took as one of the case's
-own lists. The citation check behind the map's gate resolves the same way, with the builder's own rule, from the
-folders the map records and the output folder it records (`inputs.output`), never a default.
+A `..` cancels the preceding folder **as text**, separately from each base, before any disk lookup. For example,
+`../Work/azure/raw/signins.json` from `Parsed` names `Work/azure/raw/signins.json` inside the case. A base is
+refused if any step climbs above the root, even if later steps would return inside. If another base stays inside,
+it is still tried: a missing file there is "no such file", not "outside the case". Paths with `..` never fall
+back to a search by file name or folder tail.
+
+Text cancellation also applies to a folder that is a link: `Linked/../events.csv` names `events.csv` at that
+base, without following `Linked` or using its target's parent. A cancelled folder need not exist. Any links left
+in the worked-out path still pass the real-path check. Exclusions apply to the worked-out path and its real
+target, and nothing in the output folder or taken as one of the case's own lists is evidence. Two different
+files from the two bases are still ambiguous. The citation's text on the map stays as the analyst wrote it.
+
+An absolute path or a drive letter is never looked up. A file whose real path leaves the real case root is
+never read. The citation check behind the map's gate works out parent components independently and applies the
+same access rule, using the folders the map records and its output folder (`inputs.output`), never a default.
 
 ## Output
 

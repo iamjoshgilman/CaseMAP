@@ -96,7 +96,8 @@ def line_phase(occurrences):
 def line_kind(kind, from_type, to_type):
     """What an edge's line is, for the viewer's colours (an Environment line is tinted by it): signin-source (a
     sign-in from an IP), signin-app (an Account's sign-in to an App), device (a Device's sign-in), tenant (home or
-    resource tenant), logon, remote-exec."""
+    resource tenant), logon, remote-exec, activity (an Account did something on a Host),
+    contact (a source is recorded at a Host, with no Account)."""
     if kind in ("home-tenant", "resource-tenant"):
         return "tenant"
     if kind == "signin":

@@ -64,6 +64,10 @@ class Index:
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             pass
 
+    def disable(self):
+        """Neither use nor keep offsets for this file."""
+        self.enabled, self.offsets = False, {0: 0}
+
     def groups(self, wanted):
         """Nearby requests share a forward scan; distant ones seek to their preceding checkpoint."""
         checkpoints = sorted(self.offsets)

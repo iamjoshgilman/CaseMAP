@@ -5,21 +5,36 @@
 
 Finds its inputs under the case root by what they are (discover.py, beside this script; docs/inputs.md): the
 Master Timeline and the case's other lists by their columns, Entra downloads by their shape, wherever they sit. Writes
-<out>/casemap.json (out: <CASE>/Work/casemap when the case has Work, else <CASE>/casemap; format casemap/1) and
+<out>/casemap.json (out: <CASE>/Work/casemap when the case has Work, else <CASE>/casemap; format casemap/2) and
 casemap.html, a single offline
 viewer (floorplan's look, ELK layout, Inter and JetBrains Mono) with the map inlined.
+
+Formats (packing.py, beside this script): the map is built as casemap/1 and written as casemap/2, the same map with
+its lines' citations and occurrences packed against shared tables, so a file's size follows what is drawn. Nothing is
+left out: expanding a casemap/2 file gives the casemap/1 map, and everything below describes that map.
 
 The trust rules (ADR 0001): no citation means no edge; values are kept as the tool wrote them;
 the same inputs always give the same map; nothing is fetched.
 
 Timeline adapter: each row with a Source Host or Source IP becomes two Story edges,
 Source -> Account and Account -> Host, both citing the row's Evidence citations unchanged.
-When a row has both, the Source Host is the source. A remote execution row (REMOTE_EXEC: PsExec's
+Whether the logon worked is read from the Artifact and Event ID together (logons.py), or is unknown.
+When both name remote sources, Source Host wins; a remote IP wins over a loopback Source Host.
+Loopback means the row's own Host only when neither field names a remote source.
+A Source Host that holds an address is that IP on every kind of row, unless a host of the case has exactly that name
+(contacts.names_ip; docs/merges.md, "An address in Source Host").
+A remote execution row (REMOTE_EXEC: PsExec's
 service install, a remote service or scheduled task, WinRM, WMI) that names its source is one edge,
 Source -> Host, kind remote-exec. A row with no source isn't a connection (a process run, a file drop, a
-remote execution that doesn't say from where): it is drawn as no edge, and listed in `rows`, in time order,
-on its Host's panel (and its Account's), with its citations. Rows it can't use are counted in
-`skipped` by reason, listed as written in `skipped_rows` with the reason, and never drawn. Each row is also one of the
+remote execution that doesn't say from where): it is listed in `rows`, in time order, on its Host's panel (and
+its Account's), with its citations. When its User names an account, the row is also on one edge from that Account to
+the Host, kind activity: the account did something there. It never says the account logged on or came from anywhere,
+so no path, blast radius or hop uses it. A failed logon and the like (logons.not_activity) and a row with no User
+stay only listed. Rows it can't use are counted in
+`skipped` by reason, listed as written in `skipped_rows` with the reason, and never drawn. A row that names a source
+and a Host but nobody (a web request, a scan, a firewall's deny) is one edge, Source -> Host, kind contact (contacts.py):
+something from the source was recorded at the Host. It says nothing about a logon, access or outcome, and is no movement
+either. Each row is also one of the
 edge's `occurrences`: its time, its `input` (which timeline row or sign-in record drew it: the edges one input
 makes share it, so the attack-path query can pass an Account on that input alone), and
 the indexes of its own citations, which the viewer's time filter recounts from. A row drawn as edges is also
@@ -29,7 +44,7 @@ viewer's Activity list can show the whole Master Timeline (its Story and Finding
 Cited row contents (contents.py, beside this script): the values of the rows the map cites, read from
 the cited files and carried in `contents`, so the viewer shows them as the tool wrote them, offline.
 
-Entra adapter (entra.py, beside this script): Entra sign-in log JSON anywhere under the case becomes
+Entra adapter (entra.py, beside this script): Entra sign-in logs anywhere under the case become
 Environment edges. See that module and docs/entra-signins.md.
 
 Merges (merge.py, beside this script): Accounts with the same UPN or Entra object ID are drawn as one
@@ -43,12 +58,20 @@ merges, so a step follows its edges onto a merged Account). The matching rule is
 The case's lists (lists.py, beside this script): hosts in the Host Scope become
 Host nodes, edges or not, carrying their rows; the same row's coverage columns say how far that host's
 logs cover the timeline's span (a value that doesn't parse is reported, not guessed); every node gets
-its zone (on-prem, cloud with its Tenant, or internet) by fixed rules that a Host Scope Role can
-override; and entries in the IOC List badge the nodes they match. See docs/zones-and-iocs.md.
+its zone (the internal network, cloud with its Tenant, or internet) by fixed rules; on-prem, Azure and AWS
+only when a Host Scope Role or the Azure VM list says so, and an Account of one Host sits with it; and entries
+in the IOC List badge the nodes they match. See docs/zones-and-iocs.md.
 
-Saved views (views.py, beside this script): the ready-made views the viewer offers, a "Story only" view and a
-footprint for each Account named in the Findings, built from the map alone. The viewer keeps a view in its URL
-fragment (views.js), so a view is kept by copying the link.
+Times (spans.py, beside this script): the first and last time of each source's rows, the case window coverage is judged
+against, what falls outside it, and a hint when a sign-in file is exactly as long as an export can be.
+
+Azure VM list (azure.py, beside this script; cards.py for its subscriptions): `az vm list` JSON anywhere under the case puts the Hosts it names
+in Azure, each citing its row. Near and ambiguous matches are reported, never joined.
+
+Accounts the findings name (views.py, beside this script): a record for each Account named in the Findings' Accounts
+column, built from the map alone. The viewer gives each a card of its own on the story's map. These were ready-made
+saved views once; the viewer offers none now. It keeps a view in its URL fragment (views.js), so a view is kept by
+copying the link.
 
 Attack paths (path.js, beside this script, inlined): the viewer answers "how did this card reach that one" in time
 order over the lines it draws.
@@ -79,6 +102,7 @@ from pathlib import Path
 FORMAT = "casemap/1"
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "viewer.html"
+DATA_JS = HERE / "data.js"  # how the viewer reads a line's citations and occurrences, packed or not; tested under node
 TIMERANGE = HERE / "timerange.js"  # the viewer's time-range logic, inlined; tested under node
 STORY_JS = HERE / "story.js"  # the story walk-through's logic, inlined; tested under node
 VIEWS_JS = HERE / "views.js"  # saved views: the URL fragment, encoded and decoded; tested under node
@@ -109,16 +133,25 @@ def _load_sibling(name):
 
 entra = _load_sibling("entra")
 merge = _load_sibling("merge")
+names = _load_sibling("names")
 story = _load_sibling("story")
 lists = _load_sibling("lists")
+spans = _load_sibling("spans")
+azure = _load_sibling("azure")
+cards = _load_sibling("cards")
 contents = _load_sibling("contents")
 views = _load_sibling("views")
 network = _load_sibling("network")
 hops = _load_sibling("hops")
 compromise = _load_sibling("compromise")
+contacts = _load_sibling("contacts")
+addresses = _load_sibling("addresses")
+logons = _load_sibling("logons")
 phases = _load_sibling("phases")
 discover = _load_sibling("discover")
 progress = _load_sibling("progress")
+report = _load_sibling("report")
+packing = _load_sibling("packing")
 
 
 COL_TIME = "Date/Time (UTC)"
@@ -134,9 +167,6 @@ REQUIRED_COLUMNS = (COL_TIME, COL_HOST, COL_USER, COL_SRC_IP, COL_SRC_HOST, COL_
 
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 CITATION_RE = re.compile(r"^\s*(?P<file>.+?)\s+:\s+(?P<row>\d+)\s*$")
-
-# The result of a logon, from its Windows event ID. Anything else is "unknown", never guessed.
-RESULT_BY_EVENT_ID = {"4624": "success", "4625": "failure"}
 
 COL_EVENT = "Event"
 COL_DETAIL = "Detail"
@@ -170,6 +200,15 @@ def is_remote_exec(artifact, event_id):
         if a == name or a.startswith(name + " "):
             return (channel, event_id) in REMOTE_EXEC
     return False
+
+
+def activity_names(user, artifact, event_id):
+    """The accounts a timeline row with no source shows doing something on its Host: the User names, unless its event is
+    a failed logon, a credential check or a lockout (logons.not_activity)."""
+    if logons.not_activity(artifact, event_id):
+        return []
+    return contacts.people(names.split(user))
+
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
@@ -217,14 +256,16 @@ def quiet_progress():
 
 def read_inputs(inputs, progress):
     """Read every input once, in one pass each: (timeline rows, {role: its Held pick or None}, [what entra.load gave
-    for each of inputs.entra]). What's held is what the map is built from, and build_map lets go of it: a sign-in file
+    for each of inputs.entra], [the same from azure.load for inputs.azure_vms], the case window as (first, last) or None).
+    The timeline is first, so the window is known before a sign-in is read. What's held is what the map is built from, and build_map lets go of it: a sign-in file
     is reduced to its drawable records as it is read, so its size doesn't matter."""
     progress.root = inputs.root
     picks = {role: inputs.get(role) for role in discover.SINGLE if inputs.get(role)}
-    total = len(picks) + len(inputs.entra)
+    total = len(picks) + len(inputs.entra) + len(inputs.azure_vms)
     first = next((p.path for p in picks.values()), inputs.entra[0][0] if inputs.entra else inputs.root)
     progress.start("Reading inputs", path=first, file=f"{1 if total else 0}/{total}", rows=0)
     rows = read_timeline(inputs, progress)
+    window = inputs.case_window or lists.timeline_window(row.get(COL_TIME) for row in rows)
     held = dict.fromkeys(discover.SINGLE)
     for i, (role, pick) in enumerate(picks.items(), 1):
         if role != "timeline":
@@ -238,14 +279,22 @@ def read_inputs(inputs, progress):
             loaded.append(None)
             continue
         try:
-            loaded.append(entra.load(path, progress=progress, named=inputs.entra_by != "discovery"))
+            loaded.append(entra.load(path, progress=progress, named=inputs.entra_by != "discovery", window=window))
         except (ValueError, UnicodeDecodeError, OSError) as e:
             loaded.append(e)
-    return rows, held, loaded
+    vm_lists = []
+    for i, (path, _rel) in enumerate(inputs.azure_vms, len(picks) + len(inputs.entra) + 1):
+        progress.tick(path=path, file=f"{i}/{total}", rows=0, bytes=(0, path.stat().st_size))
+        try:
+            vm_lists.append(azure.load(path, progress) if inputs.usable(path)[0] is not None else None)
+        except (ValueError, OSError) as e:
+            vm_lists.append(e)
+    return rows, held, loaded, vm_lists, window
 
 
 def node_id(node_type, value):
-    return f"{node_type.lower()}:{value}"
+    """A node's id from its value; every spelling of one IP address gives one id (addresses.py)."""
+    return f"{node_type.lower()}:{addresses.key(value) if node_type == 'IP' else value}"
 
 
 def occurrence_order(occ):
@@ -257,21 +306,25 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
     """Case folder in, casemap/1 dict out. Deterministic: same inputs, same map."""
     inputs = inputs if inputs is not None else discover.find(case)
     progress = progress or quiet_progress()
-    rows, held, loaded = read_inputs(inputs, progress)
+    rows, held, loaded, vm_lists, window = read_inputs(inputs, progress)
     progress.start("Building map", path=inputs.root, nodes=0, edges=0)
     nodes = {}
     accounts = {}  # Account node id -> what merges may use: adapters, UPNs, object IDs
     drawn = []  # every add_edge call, in order; aggregated once merges are known
     edges = {}
     cite_index = {}  # edge key -> {citation: its index in the edge's citations}
+    spellings = addresses.Spellings()  # how the rows drawn wrote each IP address
     skipped = {}
 
     def skip(reason, count=1):
         skipped[reason] = skipped.get(reason, 0) + count
 
     def node_adder(adapter):
-        def add_node(node_type, value, nid=None, upn=None, object_id=None):
-            """The node's id; the first label given for an id is kept (inputs are read in a fixed order).
+        def add_node(node_type, value, nid=None, upn=None, object_id=None, time=None, windows=None,
+                     account_host=None, wrote=()):
+            """The node's id; the first label given for an id is kept (inputs are read in a fixed order), except an IP's,
+            which addresses.py chooses. For an IP, wrote is the rows that spell its address as value: timeline row numbers
+            or sign-in citations.
 
             For an Account: upn is the name when the source gives it as a user principal name, and
             object_id its Entra object ID; merge.py decides what they join.
@@ -280,6 +333,8 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
             node = nodes.get(nid)
             if node is None:
                 node = nodes[nid] = {"id": nid, "type": node_type, "label": value}
+            if node_type == "IP":
+                spellings.note(nid, value, wrote)
             if node_type == "Account":
                 facts = accounts.setdefault(nid, {"adapters": set(), "upns": set(), "object_ids": set()})
                 facts["adapters"].add(adapter)
@@ -287,6 +342,13 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
                     facts["upns"].add(upn)
                 if object_id:
                     facts["object_ids"].add(object_id)
+                if windows:
+                    facts.setdefault("windows", set()).add(windows)
+                if account_host:
+                    facts["host"] = account_host
+                    node["account_hosts"] = [account_host]
+                if time:
+                    facts["first"] = min(facts.get("first", time), time)
             return node["id"]  # the node's own copy of the text: every edge on it shares the one string
         return add_node
 
@@ -294,7 +356,7 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
 
     def add_edge(src, dst, kind, result, time, citations, layer="story", phase="", *, source):
         # source: the input row or record this call draws, as a key ("timeline", row) or ("entra", file, row); the
-        # calls one input makes share it, and their occurrences carry it as `input` (numbered in reading order)
+        # calls one input makes share it, and their occurrences carry it as `input` (numbered in drawing order)
         drawn.append((src, dst, kind, result, time, citations, layer, input_ids.setdefault(source, len(input_ids))))
         if len(drawn) % 256 == 0:
             progress.tick(nodes=len(nodes), edges=len(drawn))
@@ -329,9 +391,25 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
         return occ
 
     add_node = node_adder("timeline")
+    known_hosts = {(r.get(col) or "").strip() for r in rows for col in (COL_HOST, COL_SRC_HOST)} - {""}
+    known_hosts.update(lists.scope_hosts(held["host_scope"]))
+    known_hosts = names.host_index(known_hosts)
+    # What the case itself calls a host: an address in Source Host is its IP unless it is one of these (contacts.names_ip)
+    case_hosts = contacts.host_names({(r.get(COL_HOST) or "").strip() for r in rows} | lists.scope_hosts(held["host_scope"]))
+
+    def add_account(name, host):
+        """The Account a timeline row on this Host names, local ones kept on it (names.py). A User written as
+        name@domain is a UPN (Windows' UPN name format); merge.py checks the shape, so CORP\\jsmith or jsmith is never
+        taken for one."""
+        nid, windows, account_host = names.describe(name, host, known_hosts)
+        return add_node("Account", name, nid=nid, upn=name, windows=windows, account_host=account_host)
+
     made_by_row = []  # per timeline row, its add_edge calls (indexes into drawn), for the story (story.py)
     listed = []  # timeline rows that aren't connections, listed on their Host (and Account)
     skipped_rows = []  # timeline rows the map can't use: never drawn, listed in the Activity list's Story
+    contact_rows = []  # rows with a source and no User, drawn last: (row, source, Host, citations)
+    unnamed_rows = set()  # those rows, and the ones whose only source is the Host itself: no compromise state reads them
+    logon_results = dict.fromkeys(("success", "failure", "unknown", "id_not_read"), 0)  # logon rows, by result
     for n, row in enumerate(rows, 1):
         if n % 256 == 1:
             progress.tick(path=inputs.get("timeline").path, nodes=len(nodes), edges=len(drawn))
@@ -346,9 +424,24 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
                                  "reason": reason})
         src_host, src_ip = get(COL_SRC_HOST), get(COL_SRC_IP)
         user, host, time = get(COL_USER), get(COL_HOST), get(COL_TIME)
+        if names.loopback(src_host):
+            src_host = ""
+            if not src_ip or names.loopback(src_ip):
+                src_host, src_ip = host, ""
+        elif not src_host and names.loopback(src_ip):
+            src_host, src_ip = host, ""
+        if src_host and contacts.names_ip(src_host, case_hosts):
+            src_host, src_ip = "", src_host  # the source is that IP: the cell won over Source IP, and is what is drawn
         cites = parse_citations(row.get(COL_EVIDENCE))
-        if not src_host and not src_ip:
-            # Not a connection: no edge, but listed in time order on its Host's panel, with its citations.
+        accounts_named = contacts.people(names.split(user))
+        by_nobody = bool(src_host or src_ip) and not accounts_named and not is_remote_exec(get(COL_ARTIFACT),
+                                                                                           get(COL_EVENT_ID))
+        contact = contacts.source(get(COL_SRC_HOST), get(COL_SRC_IP), host, case_hosts) if by_nobody else None
+        if by_nobody:
+            unnamed_rows.add(n)
+        if (not src_host and not src_ip) or (by_nobody and contact is None):
+            # Not a connection: listed in time order on its Host's panel, with its citations. When it names who did it,
+            # it is also on the activity line from each of those Accounts to the Host: they did something there.
             if not host:
                 skip_row("no host")
             elif not cites:
@@ -356,9 +449,16 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
             elif not TIME_RE.match(time):
                 skip_row("bad time")
             else:
-                listed.append({"time": time, "host": add_node("Host", host), "user": user,
+                citations = [{"tool": get(COL_ARTIFACT), "file": f, "row": r} for f, r in cites]
+                dst = add_node("Host", host)
+                listed.append({"time": time, "host": dst, "user": user,
                                "event": get(COL_EVENT), "detail": get(COL_DETAIL), "phase": get(COL_PHASE), "row": n,
-                               "citations": [{"tool": get(COL_ARTIFACT), "file": f, "row": r} for f, r in cites]})
+                               "citations": citations})
+                for account_name in activity_names(user, get(COL_ARTIFACT), get(COL_EVENT_ID)):
+                    acct = add_account(account_name, host)
+                    # no outcome is claimed: the row says what was done, not whether it worked
+                    made.append(add_edge(acct, dst, "activity", "unknown", time, citations,
+                                         phase=get(COL_PHASE), source=("timeline", n)))
         elif is_remote_exec(get(COL_ARTIFACT), get(COL_EVENT_ID)):
             # Remote execution that names its source: one edge from the source to the Host it ran on.
             if not host:
@@ -369,32 +469,52 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
                 skip_row("bad time")
             else:
                 citations = [{"tool": get(COL_ARTIFACT), "file": f, "row": r} for f, r in cites]
-                src = add_node("Host", src_host) if src_host else add_node("IP", src_ip)
+                src = add_node("Host", src_host) if src_host else add_node("IP", src_ip, wrote=[n])
                 made.append(add_edge(src, add_node("Host", host), "remote-exec", "success", time, citations,
                                      phase=get(COL_PHASE), source=("timeline", n)))
-        elif not user:
-            skip_row("no account")
         elif not host:
             skip_row("no host")
         elif not cites:
             skip_row("no citation")
         elif not TIME_RE.match(time):
             skip_row("bad time")
+        elif contact and contact[0] == contacts.BAD_SOURCE:
+            skip_row(contacts.BAD_SOURCE)
+        elif contact:
+            contact_rows.append((n, contact, add_node("Host", host),
+                                 [{"tool": get(COL_ARTIFACT), "file": f, "row": r} for f, r in cites]))
         else:
             tool = get(COL_ARTIFACT)
             citations = [{"tool": tool, "file": f, "row": r} for f, r in cites]
-            result = RESULT_BY_EVENT_ID.get(get(COL_EVENT_ID), "unknown")
-            src = add_node("Host", src_host) if src_host else add_node("IP", src_ip)
-            # A logon's User written as name@domain is a UPN (Windows' UPN name format); merge.py
-            # checks the shape, so CORP\jsmith or jsmith is never taken for one.
-            acct = add_node("Account", user, upn=user)
+            result = logons.result(tool, get(COL_EVENT_ID))
+            logon_results[result] += 1
+            logon_results["id_not_read"] += logons.id_not_read(tool, get(COL_EVENT_ID))
+            src = add_node("Host", src_host) if src_host else add_node("IP", src_ip, wrote=[n])
             dst = add_node("Host", host)
-            made.append(add_edge(src, acct, "logon", result, time, citations, phase=get(COL_PHASE), source=("timeline", n)))
-            made.append(add_edge(acct, dst, "logon", result, time, citations, phase=get(COL_PHASE), source=("timeline", n)))
+            for account_name in accounts_named:
+                acct = add_account(account_name, host)
+                made.append(add_edge(src, acct, "logon", result, time, citations,
+                                     phase=get(COL_PHASE), source=("timeline", n)))
+                made.append(add_edge(acct, dst, "logon", result, time, citations,
+                                     phase=get(COL_PHASE), source=("timeline", n)))
 
-    sources = [{"adapter": "timeline", "file": inputs.get("timeline").rel, "rows": len(rows)}]
+    span = spans.Span(window)
+    for row in rows:
+        span.add_text(row.get(COL_TIME))
+    sources = [{"adapter": "timeline", "file": inputs.get("timeline").rel, "rows": len(rows), **span.record(len(rows))}]
+    encoding = discover.access.encoding_name(inputs.get("timeline").path)
+    if encoding:
+        sources[0]["encoding"] = encoding
     networks = network.Networks()  # each IP's ASN and country, from the sign-in records drawn (network.py)
-    sources += entra.read(inputs, node_adder("entra"), add_edge, skip, networks, loaded=loaded, progress=progress)
+    sources += entra.read(inputs, node_adder("entra"), add_edge, skip, networks, loaded=loaded, progress=progress,
+                          window=window)
+    for n, (kind, value), dst, citations in contact_rows:
+        src = add_node(kind, value, wrote=[n])
+        # no outcome is claimed, whatever the event: the line stands for refused and answered requests alike
+        made_by_row[n - 1].append(add_edge(src, dst, contacts.KIND, "unknown", rows[n - 1][COL_TIME].strip(), citations,
+                                           phase=(rows[n - 1].get(COL_PHASE) or "").strip(), source=("timeline", n)))
+    contact_rows.clear()
+    spellings.finish(nodes)
     progress.tick(nodes=len(nodes), edges=len(drawn))
     input_ids.clear()  # numbered: only the numbers are kept
 
@@ -403,6 +523,9 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
         for nid in (src, dst):
             first_seen[nid] = min(first_seen.get(nid, time), time)
     try:
+        for nid, facts in accounts.items():
+            if "first" in facts:
+                first_seen[nid] = min(first_seen.get(nid, facts["first"]), facts["first"])
         target, members, merges, alias_skips = merge.plan(
             held["aliases"], accounts, {nid: nodes[nid]["label"] for nid in accounts}, first_seen)
     except merge.AliasError as e:
@@ -412,14 +535,26 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
     for nid, rep in target.items():
         if nid != rep:
             del nodes[nid]
-    for rep, names in members.items():
-        nodes[rep]["members"] = names
+    for rep, member_names in members.items():
+        nodes[rep]["members"] = member_names
+        local_hosts = sorted(names.host_index(m["host"] for m in member_names if m.get("host")).values())
+        if local_hosts:
+            nodes[rep]["account_hosts"] = local_hosts
     occ_of_call = []  # drawn index -> the occurrence it became on its (possibly merged) edge
+    row_input, row_lines = None, {}  # the timeline row being added, and its occurrence on each line so far
     for i, (src, dst, kind, result, time, citations, layer, input_n) in enumerate(drawn):
         if i % 256 == 0:
             progress.tick(nodes=len(nodes), edges=len(edges))
-        occ_of_call.append(aggregate(target.get(src, src), target.get(dst, dst), kind, result, time, citations, layer,
-                                     input_n, phase_of_call.get(i, "")))
+        src, dst = target.get(src, src), target.get(dst, dst)
+        if input_n != row_input:
+            row_input, row_lines = input_n, {}
+        # A User cell can spell one Account several ways, or name two an alias joined: a timeline row still counts
+        # once on each line (#144). A row's calls are together in `drawn`. Sign-ins keep their own counting (entra.py).
+        occ = row_lines.get((src, dst, kind, result)) if layer == "story" else None
+        if occ is None:
+            occ = aggregate(src, dst, kind, result, time, citations, layer, input_n, phase_of_call.get(i, ""))
+            row_lines[(src, dst, kind, result)] = occ
+        occ_of_call.append(occ)
     drawn.clear()  # on the edges now, with every citation indexed
     cite_index.clear()
 
@@ -442,53 +577,115 @@ def build_map(case, inputs=None, progress=None, no_contents=False):
     # map with their rows, coverage is read from those rows against the timeline's span, every node
     # gets its zone, and IOC List entries badge the nodes they match.
     try:
-        scope_report, overrides = lists.add_scope(held["host_scope"], nodes, skip)
-        ioc_report = lists.add_iocs(held["ioc_list"], nodes, skip)
+        scope_report, overrides, roles = lists.add_scope(held["host_scope"], nodes, skip)
+        ioc_report = lists.add_iocs(held["ioc_list"], nodes, skip, map(timeline_cells, rows))
     except lists.ListError as e:
         raise CaseError(str(e)) from None
-    window = lists.timeline_window((row.get(COL_TIME) or "").strip() for row in rows)
     lists.cover_hosts(nodes, window, scope_report,
                       inputs.get("host_scope").columns if inputs.get("host_scope") else None)
     entra_ids = {target.get(nid, nid) for nid, facts in accounts.items() if "entra" in facts["adapters"]}
-    lists.assign_zones(nodes, edge_list, entra_ids, overrides)
+    vm_report, vms, subscriptions = azure.match(inputs, vm_lists, nodes, skip)  # after add_scope: every Host is a node by now
+    boxes = cards.read(nodes, roles, subscriptions, scope_report, vm_report)  # which Hosts aren't ordinary machines
+    lists.assign_zones(nodes, edge_list, entra_ids, overrides, vms, boxes)
     networks.finish(nodes, network.zone_key)  # after the zones: IPs share a network's group only in one zone
     case_lists = {}
     if scope_report:
         case_lists["host_scope"] = scope_report
     if ioc_report:
         case_lists["ioc_list"] = ioc_report
-    row_list = list_rows(listed, nodes, target)
+    if vm_report:
+        case_lists["azure_vms"] = vm_report
+    evidence_accounts = names.EvidenceAccounts(accounts, target, known_hosts)
     made_occs = [[occ_of_call[i] for i in made] for made in made_by_row]
     refs_by_row = row_refs(made_occs, edge_list)
-    compromise.attach(nodes, rows, {i + 1 for i, refs in enumerate(refs_by_row) if refs} |
-                      {r["row"] for r in row_list}, target,
-                      scope_report["file"] if scope_report else None,
-                      inputs.get("timeline").rel, parse_citations,
-                      inputs.get("host_scope").columns if inputs.get("host_scope") else None)
+    listed_rows = {r["row"] for r in listed}
+    accepted = {i + 1 for i, refs in enumerate(refs_by_row) if refs} | listed_rows
+    row_accounts, unmatched_accounts = {}, []
+    for number in sorted(accepted):
+        row = rows[number - 1]
+        host = (row.get(COL_HOST) or "").strip()
+        resolved = [(user, evidence_accounts.account(user, host)) for user in contacts.people(names.split(row.get(COL_USER)))]
+        row_accounts[number] = {card for _user, card in resolved if card is not None}
+        unmatched_accounts.extend({"row": number, "user": user, "host": host, "reason": "account not drawn"}
+                                  for user, card in resolved if card is None)
+    row_list = list_rows(listed, row_accounts, refs_by_row, edge_list)
+    connection_refs = [[] if n in listed_rows else refs for n, refs in enumerate(refs_by_row, 1)]
+    hop_refs, hop_users = [], []
+    for row, refs in zip(rows, connection_refs):
+        spelt = {}  # an Account's two occurrences for this row -> every User spelling that reached them
+        for i, user in enumerate(contacts.people(names.split(row.get(COL_USER)))):
+            spelt.setdefault(tuple(refs[2 * i:2 * i + 2]), []).append(user)
+        hop_refs.extend(spelt)
+        hop_users.extend(spelt.values())
+    refused = {n for n, r in enumerate(rows, 1)
+               if logons.failed((r.get(COL_ARTIFACT) or "").strip(), (r.get(COL_EVENT_ID) or "").strip())}
+    unread_times = compromise.attach(nodes, rows, accepted - unnamed_rows - refused, row_accounts,
+                                     scope_report["file"] if scope_report else None,
+                                     inputs.get("timeline").rel, parse_citations,
+                                     inputs.get("host_scope").columns if inputs.get("host_scope") else None,
+                                     local_source=names.loopback,
+                                     read_time=lambda text: entra.utc_time(entra.portal_time(text)))
+    if scope_report:
+        scope_report["unread_times"] = unread_times
     out = {
         "format": FORMAT,
+        "zone_rules": lists.ZONE_RULES_VERSION,
+        "name_rules": names.NAME_RULES_VERSION,
+        "address_rules": addresses.ADDRESS_RULES_VERSION,
         "sources": sources,
+        "case_window": spans.case_window(window, inputs.case_window is not None,
+                                         [t for row in rows if spans.TIME_RE.fullmatch(t := (row.get(COL_TIME) or "").strip())]),
         "nodes": [nodes[k] for k in sorted(nodes)],
         "edges": edge_list,
         # each logon row's two edges as one line, Source -> Host, for the viewer's hops toggle (hops.py)
-        "hops": hops.build(refs_by_row, edge_list, [(r.get(COL_USER) or "").strip() for r in rows], rank),
+        "hops": hops.build(hop_refs, edge_list, hop_users, rank),
         "phases": phase_list,
         "rows": row_list,
-        "connections": list_connections(rows, refs_by_row, edge_list),
+        "account_lookups": {"unmatched": unmatched_accounts},
+        "connections": list_connections(rows, connection_refs, edge_list),
         "skipped_rows": list_skipped(skipped_rows, nodes),
     }
-    section = story_section(held["findings"], rows, refs_by_row, edge_list)
+    by_edge = {e["id"]: e for e in edge_list}
+    on_activity = sum(1 for r in row_list if r.get("occurrences"))
+    on_contact = sum(1 for c in out["connections"] if by_edge[c["occurrences"][0]["edge"]]["kind"] == contacts.KIND)
+    out["timeline_rows"] = {"read": len(rows), "connections": len(out["connections"]) - on_contact,
+                            "contact": on_contact, "activity": on_activity,
+                            "listed": len(row_list) - on_activity, "skipped": len(skipped_rows)}
+    out["logon_results"] = logon_results
+    section = story_section(held["findings"], rows, refs_by_row, edge_list, window)
     if section is not None:
         out["story"] = section
-    out["views"] = views.read(held["findings"], out)
+    contacts.own_cards(nodes, edge_list, row_list, section, contact_group)
+    out["views"] = views.read(held["findings"], out, [row.get(COL_USER) for row in rows])
     out["skipped"] = {"total": sum(skipped.values()), "by_reason": dict(sorted(skipped.items()))}
     out["merges"] = merges
     out["lists"] = case_lists
     progress.tick(nodes=len(nodes), edges=len(edge_list))
     out["contents"] = contents.carry(inputs, edge_list, row_list, progress=progress, disabled=no_contents)
+    inputs.cited_files({c["file"] for e in edge_list if e["layer"] == "story" for c in e["citations"]} |
+                       {c["file"] for r in row_list for c in r["citations"]})
+    inputs.note_times(sources, section)
     out["inputs"] = inputs.record()  # last: the citations looked up above name the evidence folders and ambiguities
     progress.finish()
     return out
+
+
+def timeline_cells(row):
+    """What a timeline row says, for finding a value in it (lists.add_iocs): its Host, and (column, text) for every cell
+    with text but its Evidence citations, which name files and not what happened."""
+    cells = []
+    for column, value in row.items():
+        if column != COL_EVIDENCE:
+            values = value if isinstance(value, list) else [value]  # a list: cells past the header's last column
+            cells += [(column or lists.UNNAMED_COLUMN, v) for v in values if v]
+    return (row.get(COL_HOST) or "").strip(), cells
+
+
+def contact_group(node):
+    """The group the viewer draws an IP or a Host in (views.js groupId), and whether it is a network's."""
+    net = node.get("network") or {}
+    return ((cards.drawn_type(node), network.zone_key(node), node["zone"].get("box"),
+             net["key"] if net.get("grouped") else None), bool(net.get("grouped")))
 
 
 def row_refs(made_by_row, edge_list):
@@ -498,38 +695,43 @@ def row_refs(made_by_row, edge_list):
     return [[where[id(o)] for o in made] for made in made_by_row]
 
 
-def story_section(findings, rows, refs_by_row, edge_list):
+def story_section(findings, rows, refs_by_row, edge_list, window):
     """The Findings Tracker as story steps (story.py), or None when the case has none. refs_by_row: per
-    timeline row, the occurrences it became, as (edge id, index) (row_refs)."""
+    timeline row, the occurrences it became, as (edge id, index) (row_refs). window: the case window, or None."""
     order = {e["id"]: i for i, e in enumerate(edge_list)}
     try:
-        return story.read(findings, rows, refs_by_row, order)
+        return story.read(findings, rows, refs_by_row, order, window)
     except story.FindingsError as e:
         raise CaseError(str(e)) from None
 
 
-def list_rows(listed, nodes, target):
+def list_rows(listed, row_accounts, refs_by_row, edge_list):
     """The timeline rows that aren't connections, in time order (then timeline order), each on its Host and,
-    when the row's User is an Account the map draws, on that Account (merged, if it was). A User the map
-    has no Account for stays a value on the row: a row that isn't a connection never makes an Account."""
+    when the row's User is an Account the map draws, on that Account (merged, if it was), with the activity-line
+    occurrences it became. A User the map has no Account for stays a value on the row (a failed logon's, say)."""
+    order = {e["id"]: i for i, e in enumerate(edge_list)}
     out = []
     for r in sorted(listed, key=lambda r: (r["time"], r["row"])):
         item = {"time": r["time"], "host": r["host"]}
         if r["user"]:
-            acct = node_id("Account", r["user"])
-            acct = target.get(acct, acct)
-            if acct in nodes and nodes[acct]["type"] == "Account":
-                item["account"] = acct
+            matched = row_accounts[r["row"]]
+            if len(matched) == 1:
+                item["account"] = next(iter(matched))
+            elif matched:
+                item["accounts"] = sorted(matched)
         item.update({"user": r["user"], "event": r["event"], "detail": r["detail"], "phase": r["phase"], "row": r["row"],
                      "citations": r["citations"]})
+        if refs_by_row[r["row"] - 1]:
+            item["occurrences"] = story.refs_json(refs_by_row[r["row"] - 1], order)
         out.append(item)
     return out
 
 
 def list_connections(rows, refs_by_row, edge_list):
-    """The timeline rows that are connections (drawn as edges), in time order (then timeline order): each with its
-    Host, User, Event and Detail as written and the edge occurrences it became, in map order. The viewer's Activity
-    list reads them for its Story and Findings filters, one entry per timeline row."""
+    """The timeline rows that are connections (a source reached a Host), in time order (then timeline order): each
+    with its Host, User, Event and Detail as written and the edge occurrences it became, in map order. refs_by_row
+    is empty for a row that isn't one. The viewer's Activity list reads them for its Story and Findings filters, one
+    entry per timeline row."""
     order = {e["id"]: i for i, e in enumerate(edge_list)}
     out = []
     for n, (row, refs) in enumerate(zip(rows, refs_by_row), 1):
@@ -613,7 +815,7 @@ def fonts_script(read=read_asset):
 
 def html_parts(title, progress=None):
     """Read the fixed viewer assets, without encoding any of the map."""
-    total = 9 + len(FONTS) * (1 + len(FONT_RANGES))
+    total = 10 + len(FONTS) * (1 + len(FONT_RANGES))
     i = 0
     if progress:
         progress.start("Reading viewer assets", path=Path("casemap") / TEMPLATE.name, file=f"1/{total}")
@@ -630,6 +832,9 @@ def html_parts(title, progress=None):
     lib = read(ELK)
     if "</script" in lib.lower():
         raise CaseError("the vendored ELK contains </script and can't be inlined")
+    data_js = read(DATA_JS)
+    if "</script" in data_js.lower():
+        raise CaseError("data.js contains </script and can't be inlined")
     timerange = read(TIMERANGE)
     if "</script" in timerange.lower():
         raise CaseError("timerange.js contains </script and can't be inlined")
@@ -649,6 +854,7 @@ def html_parts(title, progress=None):
     if "</script" in chrome_js.lower():
         raise CaseError("chrome.js contains </script and can't be inlined")
     parts = {
+        "@@DATA_JS@@": data_js,
         "@@TIMERANGE_JS@@": timerange,
         "@@STORY_JS@@": story_js,
         "@@VIEWS_JS@@": views_js,
@@ -680,7 +886,8 @@ def html_chunks(casemap, template, parts):
 
 
 def render_html(casemap, title, progress=None):
-    """String convenience for callers that explicitly need a complete page."""
+    """String convenience for callers that explicitly need a complete page. The map is embedded as it is given:
+    casemap/1, or packed (packing.pack_for_writing)."""
     return "".join(html_chunks(casemap, *html_parts(title, progress)))
 
 
@@ -691,11 +898,15 @@ def encoding_room(value, budget=1024):
     compact JSON). Large containers are walked in pieces, even on one busy edge.
     This lookahead stops after a fixed budget rather than scanning the whole map.
     """
+    if isinstance(value, packing.Raw):
+        return 0  # written as it is, never handed to json.dumps
     if isinstance(value, (dict, list)):
         budget -= len(value)
         if budget <= 0:
             return 0
         for item in value.values() if isinstance(value, dict) else value:
+            if isinstance(item, packing.Raw):
+                return 0
             if isinstance(item, (dict, list)):
                 budget = encoding_room(item, budget)
             elif isinstance(item, str):
@@ -711,7 +922,11 @@ def encoding_room(value, budget=1024):
 
 
 def json_chunks(value, depth=0, compact=False):
-    """The stdlib's exact JSON spelling and order, encoded in bounded groups."""
+    """The stdlib's exact JSON spelling and order, encoded in bounded groups. A line's packed citations and
+    occurrences (packing.Raw) are written as the one line of JSON they already are, indented or not."""
+    if isinstance(value, packing.Raw):
+        yield value.text
+        return
     options = {"ensure_ascii": False, "indent": None if compact else 2,
                "separators": (",", ":") if compact else (",", ": ")}
     if encoding_room(value) > 0 or not isinstance(value, (dict, list)):
@@ -779,8 +994,14 @@ def output_staging(json_path, html_path):
 
 
 def write_outputs(casemap, json_path, html_path, title, progress=None):
-    """Stage both complete files beside the outputs, then replace each final name."""
+    """Stage both complete files beside the outputs, then replace each final name. Both hold the map packed
+    (casemap/2, packing.py): the map given is casemap/1 and is not changed. Anything else is written as it is."""
     template, parts = html_parts(title, progress)
+    if casemap.get("format") == packing.EXPANDED:
+        try:
+            casemap = packing.pack_for_writing(casemap)
+        except packing.PackError as e:
+            raise CaseError(f"could not pack the map: {e}") from None
     if progress:
         progress.start("Writing files", path=json_path, file="1/2")
     current, replaced = json_path, []
@@ -870,7 +1091,6 @@ def build(case, inputs=None, progress=None, no_contents=False):
 
 
 def summary(casemap):
-    sk = casemap["skipped"]
     timeline_rows = sum(s["rows"] for s in casemap["sources"] if s["adapter"] == "timeline")
     entra_sources = [s for s in casemap["sources"] if s["adapter"] == "entra"]
     read = f"{timeline_rows} timeline rows"
@@ -878,23 +1098,50 @@ def summary(casemap):
         read += (f" and {sum(s['rows'] for s in entra_sources)} Entra sign-in records "
                  f"in {len(entra_sources)} files")
     lines = [f"drew {len(casemap['nodes'])} nodes and {len(casemap['edges'])} edges from {read}"]
-    if sk["total"]:
-        reasons = ", ".join(f"{r}: {n}" for r, n in sk["by_reason"].items())
-        lines.append(f"skipped {sk['total']} rows ({reasons})")
-    else:
-        lines.append("skipped 0 rows")
-    return (lines + breakdown(casemap) + rows_report(casemap) + merge_report(casemap) +
-            lists.report_lines(casemap) + network.report_lines(casemap["nodes"]) +
+    lines += skipped_report(casemap) + spans.report_lines(casemap)
+    unmatched = casemap.get("account_lookups", {}).get("unmatched", [])
+    if unmatched:
+        lines.append(f"account lookups: {len(unmatched)} unmatched name{'s' if len(unmatched) != 1 else ''} in the User "
+                     "column (no such account on the map); rows kept, and Case details lists them")
+    return (lines + entra.report_lines(entra_sources) + breakdown(casemap) + rows_report(casemap) +
+            logons.report_lines(casemap) + contacts.report_lines(casemap) + merge_report(casemap) +
+            lists.report_lines(casemap) + azure.report_lines(casemap) + cards.report_lines(casemap) +
+            network.report_lines(casemap["nodes"]) +
             hops.report_lines(casemap.get("hops")) + story.summary(casemap.get("story"))
             + views.summary(casemap.get("views")))
 
 
+# Skips that have lines of their own, by the input that counts them (merge_report, lists.py).
+SKIPS_REPORTED = ("aliases: ", "host scope: ", "ioc list: ")
+
+
+def skipped_report(casemap):
+    """The rows the map couldn't use: the timeline's by row number, the other inputs' by count."""
+    lines, by_reason = [], {}
+    for r in sorted(casemap.get("skipped_rows", []), key=lambda r: r["row"]):
+        by_reason.setdefault(r["reason"], []).append(r["row"])
+    if by_reason:
+        n = len(casemap["skipped_rows"])
+        lines.append(f"{report.PROBLEM}skipped {report.plural(n, 'timeline row')}, not drawn (row 1 is the first under the "
+                     "header):")
+        lines += [f"{report.PROBLEM}  {reason}: {report.rows_text(rows)}" for reason, rows in sorted(by_reason.items())]
+    others = {reason: n for reason, n in casemap["skipped"]["by_reason"].items()
+              if reason not in by_reason and not reason.startswith(SKIPS_REPORTED)}
+    if others:
+        lines.append(f"skipped in other inputs: {tally_counts(others)}")
+    return lines if casemap["skipped"]["total"] else ["skipped 0 rows"]
+
+
 def rows_report(casemap):
-    """The rows listed on nodes, and how many cited rows' contents the map carries and why any aren't."""
+    """What became of every timeline row, the rows listed on nodes, and how many cited rows' contents the map carries
+    and why any aren't."""
     lines = []
-    if casemap.get("rows"):
-        hosts = len({r["host"] for r in casemap["rows"]})
-        lines.append(f"listed {len(casemap['rows'])} timeline rows that aren't connections on {hosts} hosts")
+    t = casemap.get("timeline_rows")
+    if t:
+        lines.append(f"timeline rows: {t['read']} read, {t['connections'] + t['contact'] + t['activity']} became lines "
+                     f"({t['connections']} connections, {t['contact']} contact only, {t['activity']} account activity on a "
+                     f"host), "
+                     f"{t['listed']} only listed, {t['skipped']} skipped")
     c = casemap.get("contents")
     if c:
         if c.get("disabled"):
@@ -904,6 +1151,10 @@ def rows_report(casemap):
         if c["omitted"]["total"]:
             line += f", not {c['omitted']['total']} ({tally_counts(c['omitted']['by_reason'])})"
         lines.append(line)
+        for name in sorted({f["encoding"] for f in c["files"] if "encoding" in f}):
+            lines.append(f"cited rows read as {name}: "
+                         + report.some((f["file"] for f in c["files"] if f.get("encoding") == name),
+                                       where="casemap.json, contents.files"))
     return lines
 
 
@@ -918,12 +1169,12 @@ def merge_report(casemap):
     if merged:
         kinds = tally(merge.kind_of(n["members"]) for n in merged)
         lines.append(f"merged {sum(len(n['members']) for n in merged)} names into {len(merged)} Accounts ({kinds})")
-    report = casemap.get("merges") or {}
-    if report.get("aliases"):
-        a = report["aliases"]
+    merges = casemap.get("merges") or {}
+    if merges.get("aliases"):
+        a = merges["aliases"]
         lines.append(f"read {a['rows']} aliases rows from {a['file']}")
-        for s in report["skipped"]:
-            lines.append(f"aliases row {s['row']} not used ({s['reason']}): {s['name']}")
+        for s in merges["skipped"]:
+            lines.append(f"{report.PROBLEM}aliases row {s['row']} not used ({s['reason']}): {s['name']}")
     return lines
 
 
@@ -963,7 +1214,8 @@ def main(argv=None):
         ap.add_argument(flag, dest=role, metavar="PATH",
                         help=f"the {discover.ROLE_NAME[role]} file, over the manifest and discovery")
     ap.add_argument("--list-candidates", action="store_true",
-                    help="list every other file that reads as each role, instead of one count per role")
+                    help="name every other file that reads as each role, and every JSON file not read as sign-ins, "
+                         "instead of counting them")
     args = ap.parse_args(argv)
     status = progress.Progress(quiet=args.quiet)
     if hasattr(sys.stdout, "reconfigure"):
@@ -991,9 +1243,7 @@ def main(argv=None):
     except Exception:
         status.done()  # the traceback starts on a clean line
         raise
-    for line in inputs.report_tail():
-        print(line)
-    for line in summary(casemap):
+    for line in report.arrange(inputs.report_tail(args.list_candidates), summary(casemap)):
         print(line)
     print(f"wrote {json_path}")
     print(f"wrote {html_path}")

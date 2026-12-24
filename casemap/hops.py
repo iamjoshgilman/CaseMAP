@@ -1,4 +1,4 @@
-"""Hops: each on-prem logon's two edges, folded into one line for the viewer's hops toggle (#14).
+"""Hops: each timeline logon's two edges, folded into one line for the viewer's hops toggle (#14).
 
 Standard library only. casemap.py loads this module by path and calls `build` once the edges are final.
 
@@ -29,15 +29,16 @@ KIND = "logon"
 def build(row_refs, edge_list, users, rank=None):
     """The hops, sorted by key and numbered h1, h2, ...
 
-    row_refs: per timeline row, the (edge id, occurrence index) pairs its add_edge calls became, in call order
-    (after merges and sorting). A logon row's are [Source -> Account, Account -> Host]. users: per timeline row,
-    its User as written, which a hop carries in `names` (its label: a merged Account's node may be labelled with
+    row_refs: per timeline row and Account it names, the (edge id, occurrence index) pairs its add_edge calls became,
+    in call order (after merges and sorting). A logon's are [Source -> Account, Account -> Host]. users: for each of
+    those, the User names as written that reached that Account (a cell can spell one Account twice: still one logon),
+    which a hop carries in `names` (its label: a merged Account's node may be labelled with
     another of its names). rank: {phase name: its place in the map's phases} (phases.py). A hop occurrence keeps its
     row's `phase`, and a hop with any lists them in `phases`, in that order, as an edge does.
     """
     by_id = {e["id"]: e for e in edge_list}
     hops = {}
-    for refs, user in zip(row_refs, users):
+    for refs, spelt in zip(row_refs, users):
         if len(refs) != 2:
             continue
         (in_id, in_i), (out_id, out_i) = refs
@@ -55,8 +56,7 @@ def build(row_refs, edge_list, users, rank=None):
                              "layer": key[5], "names": [], "count": 0, "first": occ_in["time"], "last": occ_in["time"],
                              "edges": [in_id, out_id], "citations": [], "occurrences": [], "_index": {}}
         h["count"] += 1
-        if user not in h["names"]:
-            h["names"].append(user)
+        h["names"].extend(user for user in spelt if user not in h["names"])
         h["first"] = min(h["first"], occ_in["time"])
         h["last"] = max(h["last"], occ_in["time"])
         mine = set()

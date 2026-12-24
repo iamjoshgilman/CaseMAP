@@ -8,18 +8,22 @@ The full rules, and why, are in docs/zones-and-iocs.md. In short:
   insensitive); nothing else is changed, so `WS01.corp.example.com` is not `WS01`. The same row's
   coverage columns say how far that host's logs cover the timeline (`coverage`); the rules are in
   docs/zones-and-iocs.md.
-- Zones: every node sits in one: on-prem, cloud (with the Tenant whose box it sits in, when the
-  evidence gives one) or internet, by fixed rules (ZONE_RULES below). A Host Scope row whose Role
-  names a perimeter or cloud role overrides the zone of its Host node and of the IP nodes its
-  IP Address column lists; the node keeps the row, the Role, and the zone the rules alone gave.
+- Zones: every node sits in one: internal (the client's network, when nothing says where a machine
+  runs), cloud (with the Tenant whose box it sits in, when the evidence gives one) or internet, by
+  fixed rules (ZONE_RULES below), or on-prem, azure or aws, only when something says so. A Host the
+  case's Azure VM list names (azure.py) is in azure. A Host Scope row whose Role names a place or a
+  perimeter role overrides the zone of its Host node and of the IP nodes its IP Address column
+  lists; the node keeps the row, the Role, and the zone the rules alone gave, and the VM list's row
+  too when it has one. An Account that belongs to one Host sits in the box that Host was put in.
+  A cloud account named as a Host is a box of its own (cards.py), with the Hosts the evidence puts in it.
 - IOC badges (the case's IOC List, found the same way): an IPv4, IPv6, Account or Device entry that
   matches a node badges it with the row's Type, Indicator, Context, Confidence and Action, citing the
-  row. Every other type is not drawn, and is counted as not drawn in the report.
+  row. Every entry, of any type, also says which timeline rows name it, by Host and column (mentions.py), which says
+  nothing about the evidence itself.
 
-Matching is exact, with two documented exceptions: IP addresses compare as addresses (so IPv6 letter
-case and zero compression don't matter), and names (accounts, hosts, device names and IDs) compare with
-ASCII letters case-folded and nothing else changed. Values are trimmed of surrounding whitespace, as
-every adapter trims them.
+IP addresses compare as addresses; Host and Device names/IDs ignore ASCII case. Account IOCs ignore
+ASCII case for every name and badge every fitting card. Whole names win over host annotations and
+semicolon splitting. Badges never merge accounts. Values are trimmed as every adapter trims them.
 
 Rows are counted from 1 after the header, every CSV record a row (a blank one too), so row numbers
 match the citations and the checks.
@@ -29,6 +33,18 @@ import csv
 import ipaddress
 import re
 import string
+import importlib.util
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("casemap_names", Path(__file__).with_name("names.py"))
+names = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(names)
+_spec = importlib.util.spec_from_file_location("lists_mentions", Path(__file__).with_name("mentions.py"))
+mentions = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mentions)
+_spec = importlib.util.spec_from_file_location("lists_report", Path(__file__).with_name("report.py"))
+report_text = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(report_text)
 
 SCOPE_REQUIRED = ("Host", "Role", "IP Address")
 IOC_REQUIRED = ("Type", "Indicator", "Context", "Confidence")
@@ -37,22 +53,32 @@ ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 # A Role is read as words (ASCII letters and digits, case-folded): "Firewall (SSL-VPN)" is firewall, ssl, vpn.
 # A row whose Role has a tenant word is a tenant, not a host: it is not drawn as a Host. Otherwise a cloud
-# word puts its nodes in the cloud, and a perimeter word puts them on-prem (an appliance's public address
-# is the client's own). Any other Role (Workstation, Domain controller, ...) overrides nothing.
+# word puts its nodes in Azure, AWS or the cloud, and "on-prem" puts them on-prem. A Role with both names no one
+# place, so it isn't read as either. A perimeter word puts its nodes in the internal network (an appliance's public
+# address is the client's own, but the word doesn't say where the appliance runs). Any other Role (Workstation,
+# Domain controller, ...) overrides nothing.
 TENANT_WORDS = frozenset({"tenant"})
 CLOUD_WORDS = frozenset({"cloud", "azure", "aws", "gcp", "m365", "o365", "entra", "saas"})
+PROVIDER_WORDS = frozenset({"azure", "aws", "gcp"})  # the cloud words that name whose cloud it is
+ON_PREM_RE = re.compile(r"(?<![a-z0-9])on[^a-z0-9]*prem(?:ises|ise)?(?![a-z0-9])")  # on-prem, on premises, onprem
 PERIMETER_WORDS = frozenset({"firewall", "vpn", "router", "proxy", "gateway"})
 
 PRIVATE_V4 = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 SHARED_V4 = ipaddress.ip_network("100.64.0.0/10")  # carrier-grade NAT (RFC 6598)
 ULA_V6 = ipaddress.ip_network("fc00::/7")
 
-# rule -> the zone it gives (the rule "role" is a Host Scope override, and gives what its Role says)
+# Which zone rules a map was built by (casemap.json's zone_rules). A map without it is from before #135, when these
+# four rules said on-prem; in 2, an Account didn't sit with its Host; in 3, every Host was drawn as a server (cards.py).
+ZONE_RULES_VERSION = 4
+
+# rule -> the zone it gives (the rule "role" is a Host Scope override, and gives what its Role says; "vm-list" is a
+# row of the Azure VM list, and gives azure; "vm-subscription" is a Host whose name is the ID of a subscription in that
+# list, and gives azure; "with-host" is an Account of one Host, and gives that Host's zone)
 ZONE_RULES = {
-    "host": "on-prem",           # a Host
-    "logon-account": "on-prem",  # an Account seen only in on-prem logons (the timeline)
-    "private-ip": "on-prem",     # an RFC 1918 address
-    "local-ip": "on-prem",       # loopback, link-local, carrier-grade NAT, IPv6 unique local
+    "host": "internal",           # a Host
+    "logon-account": "internal",  # an Account seen only in the timeline (its logons, or what it did on a host)
+    "private-ip": "internal",     # an RFC 1918 address: it says nothing about where the machine runs
+    "local-ip": "internal",       # loopback, link-local, carrier-grade NAT, IPv6 unique local
     "entra-account": "cloud",    # an Account seen in Entra sign-ins
     "app": "cloud",
     "tenant": "cloud",
@@ -60,6 +86,8 @@ ZONE_RULES = {
     "public-ip": "internet",     # any other address
     "unreadable-ip": "internet", # an IP node whose label isn't an address: not shown to be inside
 }
+
+HOST_COLUMN = "Host"  # the Master Timeline's: where a row happened
 
 # IOC List types drawn as badges, and the node types each can match.
 IOC_TYPES = {"ipv4": ("IP",), "ipv6": ("IP",), "account": ("Account",), "device": ("Device", "Host")}
@@ -72,6 +100,14 @@ class ListError(Exception):
 def fold(text):
     """A name with ASCII letters lowered, nothing else changed."""
     return text.translate(ASCII_LOWER)
+
+
+def scope_hosts(pick):
+    """Host names from the held scope input, excluding rows that describe a Tenant."""
+    if pick is None:
+        return set()
+    return {(r.get("Host") or "").strip() for r in pick.dictionaries()[1]
+            if role_zone((r.get("Role") or "").strip()) != "tenant"} - {""}
 
 
 def address(text):
@@ -108,16 +144,36 @@ def ip_rule(label):
     return "public-ip"
 
 
+def role_words(role):
+    return set(re.findall(r"[a-z0-9]+", fold(role or "")))
+
+
+def role_unclear(role):
+    """Whether a Role says both on-prem and cloud, so it names no one place."""
+    return bool(ON_PREM_RE.search(fold(role or "")) and role_words(role) & CLOUD_WORDS)
+
+
 def role_zone(role):
-    """'tenant', 'cloud', 'on-prem' or None, from a Role's words."""
-    words = set(re.findall(r"[a-z0-9]+", fold(role or "")))
+    """'tenant', 'azure', 'aws', 'cloud', 'on-prem', 'internal' or None, from a Role's words."""
+    words = role_words(role)
     if words & TENANT_WORDS:
         return "tenant"
-    if words & CLOUD_WORDS:
-        return "cloud"
+    if not role_unclear(role):
+        if words & CLOUD_WORDS:
+            named = words & PROVIDER_WORDS
+            return next(iter(named)) if named in ({"azure"}, {"aws"}) else "cloud"
+        if ON_PREM_RE.search(fold(role or "")):
+            return "on-prem"
     if words & PERIMETER_WORDS:
-        return "on-prem"
+        return "internal"
     return None
+
+
+def role_against_azure(role):
+    """Whether a Role says its host is somewhere Azure isn't: on-prem, or another provider's cloud."""
+    named = role_words(role) & PROVIDER_WORDS
+    zone = role_zone(role)
+    return zone == "on-prem" or (zone in ("aws", "cloud") and bool(named) and "azure" not in named)
 
 
 def read_csv(pick, required):
@@ -161,13 +217,13 @@ def ip_list(text):
 def add_scope(pick, nodes, skip):
     """Attach each Host Scope row to its Host node, adding the host if no edge drew it.
 
-    nodes: {id: node}, changed in place. Returns (report or None, overrides): the casemap's
-    `lists.host_scope` object, and [(row, host, role, zone, [host node ids], [addresses])] for each
-    row whose Role overrides a zone.
+    nodes: {id: node}, changed in place. Returns (report or None, overrides, roles): the casemap's
+    `lists.host_scope` object, [(row, host, role, zone, [host node ids], [addresses])] for each
+    row whose Role overrides a zone, and {host node id: (row, host, role, [its cells])} for cards.py.
     """
     got = read_csv(pick, SCOPE_REQUIRED)
     if got is None:
-        return None, []
+        return None, [], {}
     header, rows = got
     report = {"file": pick.rel, "rows": len(rows), "not_drawn": []}
     by_name = {}
@@ -175,7 +231,7 @@ def add_scope(pick, nodes, skip):
         if nodes[nid]["type"] == "Host":
             by_name.setdefault(fold(nodes[nid]["label"]), []).append(nid)
     seen = {}
-    overrides = []
+    overrides, roles = [], {}
 
     def not_drawn(row, value, reason):
         report["not_drawn"].append({"row": row, "value": value, "reason": reason})
@@ -205,9 +261,12 @@ def add_scope(pick, nodes, skip):
         fields = written  # the header as the file writes it, in its order, first of a repeat
         for nid in ids:
             nodes[nid]["scope"] = {"row": row, "fields": fields}
+            roles[nid] = (row, host, role.strip(), [f["value"] for f in fields])
+        if role_unclear(role):
+            report.setdefault("role_unclear", []).append({"row": row, "host": host, "role": role.strip()})
         if zone:
             overrides.append((row, host, role.strip(), zone, ids, ip_list(rec.get("IP Address"))))
-    return report, overrides
+    return report, overrides, roles
 
 
 # ---- coverage (docs/zones-and-iocs.md) ----------------------------------------------------------
@@ -223,6 +282,10 @@ CLEAR_RE = re.compile(
 STILL_RE = re.compile(r"^yes: (.+)$")
 
 LOG_COLUMNS = ("Security Log Covers", "TS Logs Cover", "Other Coverage")
+# Two dates with "to" between them are meant as a span, so one that can't be read is reported. Any other text in Other
+# Coverage is the analyst's note.
+MEANT_AS_SPAN_RE = re.compile(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}.* to .*[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}", re.S)
+COVERAGE_RULES_VERSION = 2  # lists.host_scope.coverage_rules: a map without it had no notes and split inside brackets
 PRIMARY_LOGS = frozenset({"Security Log Covers", "TS Logs Cover"})
 STATUS_WORDS = frozenset({"touched", "not seen", "not collected", "cannot tell"})
 _UNPARSED_ORDER = ("Status", "Collected (UTC)", "Security Log Covers", "TS Logs Cover", "Other Coverage",
@@ -266,10 +329,37 @@ def _log_parts(column, raw):
         return [_span(text, False)]
     if text == "":
         return [_span("", True)]
-    parts = [p.strip() for p in text.split(";") if p.strip()]
+    parts = [p.strip() for p in split_parts(text) if p.strip()]
     if not parts:
         return [{"text": text, "read": "unparsed"}]
-    return [_span(p, True) for p in parts]
+    out = [_span(p, True) for p in parts]
+    for part in out:
+        if part["read"] == "unparsed" and not MEANT_AS_SPAN_RE.search(part["text"]):
+            part["read"] = "note"
+    return out
+
+
+def split_parts(text):
+    """A cell's parts, split at each `;` that isn't inside a pair of brackets. A bracket that never closes, or closes
+    nothing, is plain text."""
+    ends, open_at = {}, []
+    for i, c in enumerate(text):
+        if c in "([{":
+            open_at.append((c, i))
+        elif c in ")]}":
+            at = next((k for k in range(len(open_at) - 1, -1, -1) if open_at[k][0] + c in ("()", "[]", "{}")), None)
+            if at is not None:
+                ends[open_at[at][1]] = i
+                del open_at[at:]
+    parts, start, i = [], 0, 0
+    while i < len(text):
+        if i in ends:
+            i = ends[i]
+        elif text[i] == ";":
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    return parts + [text[start:]]
 
 
 def _judge(entry, window):
@@ -411,7 +501,7 @@ def cover_hosts(nodes, window, report, columns=None):
     """Set `coverage` on each Host add_scope gave a row, and the report's window and unparsed list.
 
     Reads the fields already on the node, not the file again. report is lists.host_scope, or None
-    when the case has no Host Scope. window is timeline_window's pair, or None.
+    when the case has no Host Scope. window is the case window's pair (spans.py), or None.
     """
     if report is None:
         return
@@ -428,6 +518,7 @@ def cover_hosts(nodes, window, report, columns=None):
             seen.add(n["scope"]["row"])
             unparsed.extend(bad)
     report["unparsed"] = unparsed
+    report["coverage_rules"] = COVERAGE_RULES_VERSION
 
 
 # ---- zones --------------------------------------------------------------------------------------
@@ -490,9 +581,15 @@ def tenants_of(nodes, edges):
     return out
 
 
-def assign_zones(nodes, edges, entra_accounts, overrides):
+def assign_zones(nodes, edges, entra_accounts, overrides, vms=None, boxes=None):
     """Give every node its `zone`. nodes: {id: node}, changed in place; edges: the final edge list;
-    entra_accounts: ids of Accounts holding a name the Entra adapter saw; overrides from add_scope."""
+    entra_accounts: ids of Accounts holding a name the Entra adapter saw; overrides from add_scope;
+    vms: {Host node id: the Azure VM list row that names it} from azure.match; boxes: {Host node id: the node id of the
+    cloud account whose box it sits in} from cards.read, which has set `drawn_as`.
+
+    Role beats the VM list where the two disagree, and the node carries both. Where the Role only says
+    "cloud" or names a perimeter device, the VM list says more, so it places the host."""
+    vms, boxes = vms or {}, boxes or {}
     tenants = tenants_of(nodes, edges)
     for nid in sorted(nodes):
         n = nodes[nid]
@@ -501,6 +598,15 @@ def assign_zones(nodes, edges, entra_accounts, overrides):
         if zone["name"] == "cloud" and nid in tenants:
             zone["tenant"], zone["tenant_via"] = tenants[nid]
         n["zone"] = zone
+    for nid, vm in vms.items():
+        before = nodes[nid]["zone"]
+        nodes[nid]["zone"] = {"name": "azure", "rule": "vm-list", "vm": vm,
+                              "instead_of": {"name": before["name"], "rule": before["rule"]}}
+    by_id = {nid for nid, n in nodes.items() if n.get("drawn_as", {}).get("by") == "vm-list"}
+    for nid in by_id:
+        before = nodes[nid]["zone"]
+        nodes[nid]["zone"] = {"name": "azure", "rule": "vm-subscription",
+                              "instead_of": {"name": before["name"], "rule": before["rule"]}}
     moved = set()
     for row, host, role, name, host_ids, addrs in overrides:
         targets = list(host_ids)
@@ -510,41 +616,139 @@ def assign_zones(nodes, edges, entra_accounts, overrides):
             if nid in moved:
                 continue  # the first row that names a node wins
             moved.add(nid)
+            vm, against = vms.get(nid), role_against_azure(role)
+            if (vm or nid in by_id) and name != "azure" and not against:
+                continue  # the Role doesn't say where; the VM list does
             before = nodes[nid]["zone"]
             nodes[nid]["zone"] = {"name": name, "rule": "role",
                                   "scope": {"row": row, "host": host, "role": role},
-                                  "instead_of": {"name": before["name"], "rule": before["rule"]}}
+                                  "instead_of": (before["instead_of"] if vm or nid in by_id else
+                                                 {"name": before["name"], "rule": before["rule"]})}
+            if vm:
+                nodes[nid]["zone"]["vm"] = vm
+                if against:
+                    nodes[nid]["zone"]["differs"] = True
+    for nid, box in boxes.items():
+        # a Role that puts a VM somewhere Azure isn't takes it out of its subscription's box too
+        if nid == box or "drawn_as" in nodes[nid] and nodes[nid]["drawn_as"]["kind"] != "appliance" \
+                or nodes[nid]["zone"]["name"] == "azure":
+            nodes[nid]["zone"]["box"] = box
+    follow_hosts(nodes, entra_accounts)
+
+
+def one_host(node):
+    """The folded name of the one Host every name of an Account is local to (docs/merges.md), or None."""
+    if "members" in node:
+        hosts = {fold(m.get("host") or "") for m in node["members"]}
+    else:
+        hosts = {fold(h) for h in node.get("account_hosts", [])}
+    return (hosts.pop() or None) if len(hosts) == 1 else None
+
+
+def follow_hosts(nodes, entra_accounts):
+    """Put each Account that belongs to one Host in the box something placed that Host in; its zone names the Host.
+
+    It stays by its own rule when Entra knows it, when any of its names isn't local or they belong to several Hosts,
+    and when its Host isn't drawn or is still in the internal network."""
+    hosts = {}
+    for nid in sorted(nodes):
+        if nodes[nid]["type"] == "Host":
+            hosts.setdefault(fold(nodes[nid]["label"]), nid)  # spellings of one name are always in one box
+    for nid in sorted(nodes):
+        n = nodes[nid]
+        if n["type"] != "Account" or nid in entra_accounts:
+            continue
+        host = hosts.get(one_host(n))
+        if host and nodes[host]["zone"]["name"] != "internal":
+            before = n["zone"]
+            n["zone"] = {"name": nodes[host]["zone"]["name"], "rule": "with-host", "host": host,
+                         "instead_of": {"name": before["name"], "rule": before["rule"]}}
+            if "box" in nodes[host]["zone"]:
+                n["zone"]["box"] = nodes[host]["zone"]["box"]
 
 
 # ---- IOC List -----------------------------------------------------------------------------------
 
-def ioc_matches(type_key, indicator, node):
-    """The value of the node the indicator matches (its label, a member name or a device ID), or None."""
-    if node["type"] not in IOC_TYPES[type_key]:
-        return None
-    if type_key in ("ipv4", "ipv6"):
-        return node["label"] if same_address(indicator, node["label"]) else None
-    names = [node["label"]] + [m["name"] for m in node.get("members", [])]
-    if node["type"] == "Device" and node["id"].startswith("device:"):
-        names.append(node["id"][len("device:"):])
-    want = fold(indicator)
-    return next((name for name in names if fold(name) == want), None)
+class CardValues:
+    """The values an IOC List entry can match on the cards, indexed once for the whole list."""
+
+    def __init__(self, nodes):
+        self.accounts = names.AnalystAccounts(nodes)
+        self.ips, self.machines = {}, {}
+        for node in nodes:
+            if node["type"] in IOC_TYPES["ipv4"]:
+                self.ips.setdefault(address(node["label"]) or node["label"].strip(), {})[node["id"]] = node["label"]
+            elif node["type"] in IOC_TYPES["device"]:
+                values = [node["label"]] + [m["name"] for m in node.get("members", [])]
+                if node["type"] == "Device" and node["id"].startswith("device:"):
+                    values.append(node["id"][len("device:"):])
+                for value in values:
+                    self.machines.setdefault(fold(value), {}).setdefault(node["id"], value)
+
+    def matching(self, type_key, indicator):
+        """{node id: its value the indicator matches (its label, a member's name or a device ID)}."""
+        if type_key == "account":
+            return self.accounts.iocs(indicator)
+        if type_key == "device":
+            return self.machines.get(fold(indicator), {})
+        return self.ips.get(address(indicator) or address(mentions.read(indicator)[0]) or indicator, {})
 
 
-def add_iocs(pick, nodes, skip):
-    """Badge the nodes each IOC List entry matches. nodes: {id: node}, changed in place.
+# Which rules the IOC List's text matches were made by (casemap.json's lists.ioc_list.text_rules). A map without it
+# is from before #164 and #137: it looked only for the entries that badge no card, by fewer rules.
+TEXT_RULES_VERSION = 2
+# An indicator named in more timeline rows than this keeps, and marks, only its first few on each Host. All are counted.
+COMMON_ROWS = 100
+COMMON_KEPT = 3
+UNNAMED_COLUMN = "(no header)"
+
+
+def named_in(found, hosts, nodes):
+    """An entry's `timeline`: where the timeline names it. found: what mentions.rows_naming gives for it, or None.
+    hosts: each timeline row's Host."""
+    if not found:
+        return {"count": 0}
+    rows, by_host = found["rows"], {}
+    for n, columns in rows.items():
+        host = by_host.setdefault(hosts[n - 1], {"count": 0, "rows": [], "elsewhere": False})
+        host["count"] += 1
+        host["elsewhere"] = host["elsewhere"] or columns != [HOST_COLUMN]
+        if len(rows) <= COMMON_ROWS or host["count"] <= COMMON_KEPT:
+            host["rows"].append(n)
+    out = {"count": len(rows), "hosts": [], "columns": {}}
+    for name, host in by_host.items():
+        item = {"name": name, "count": host["count"], "rows": host["rows"]}
+        if name and f"host:{name}" not in nodes:
+            item["off_map"] = True
+        if not host["elsewhere"]:
+            item["host_column_only"] = True
+        out["hosts"].append(item)
+    for n in sorted(n for host in by_host.values() for n in host["rows"]):
+        for column in rows[n]:
+            out["columns"].setdefault(column, []).append(n)
+    if found["written"]:
+        out["written"] = [{"text": text, "row": n} for text, n in found["written"].values()]
+    return out
+
+
+def add_iocs(pick, nodes, skip, timeline=()):
+    """Badge the nodes each IOC List entry matches, and say where the timeline names every entry. nodes: {id: node},
+    changed in place. timeline: each Master Timeline row in order, as (its Host, [(column, text)]) (casemap.timeline_cells).
     Returns the casemap's `lists.ioc_list` object, or None when the case has no IOC List."""
     got = read_csv(pick, IOC_REQUIRED)
     if got is None:
         return None
     _header, rows = got
-    report = {"file": pick.rel, "rows": len(rows), "not_drawn": []}
+    report = {"file": pick.rel, "rows": len(rows), "text_rules": TEXT_RULES_VERSION, "entries": [], "not_drawn": []}
+    cards = CardValues([nodes[nid] for nid in sorted(nodes)])
     for row, rec, _written in rows:
         get = lambda col: rec.get(col, "").strip()  # noqa: E731
         if not any(v.strip() for v in rec.values()):
             continue  # a blank row
         kind, indicator = get("Type"), get("Indicator")
         entry = {"row": row, "type": kind, "indicator": indicator}
+        said = {"context": get("Context"), "confidence": get("Confidence"), "action": get("Action")}
+        report["entries"].append({**entry, **{k: v for k, v in said.items() if v}})
         if not indicator:
             report["not_drawn"].append({**entry, "reason": "no indicator"})
             skip("ioc list: no indicator")
@@ -553,17 +757,23 @@ def add_iocs(pick, nodes, skip):
         if type_key not in IOC_TYPES:
             report["not_drawn"].append({**entry, "reason": "type not drawn"})
             continue
-        hit = False
-        for nid in sorted(nodes):
-            value = ioc_matches(type_key, indicator, nodes[nid])
-            if value is None:
-                continue
-            hit = True
-            nodes[nid].setdefault("iocs", []).append(
-                {**entry, "context": get("Context"), "confidence": get("Confidence"), "action": get("Action"),
-                 "matches": value})
-        if not hit:
+        hits = cards.matching(type_key, indicator)
+        for nid in sorted(hits):
+            nodes[nid].setdefault("iocs", []).append({**entry, **said, "matches": hits[nid]})
+        if not hits:
             report["not_drawn"].append({**entry, "reason": "no matching node"})
+    wanted = [e for e in report["entries"] if e["indicator"]]
+    hosts = []
+
+    def cells():
+        for host, row in timeline:
+            hosts.append(host)
+            yield row
+    found = mentions.rows_naming((e["indicator"] for e in wanted), cells()) if wanted else {}
+    for e in wanted:
+        if mentions.is_short(e["indicator"]):
+            e["short"] = True
+        e["timeline"] = named_in(found.get(e["indicator"]), hosts, nodes)
     return report
 
 
@@ -583,38 +793,100 @@ def report_lines(casemap):
         moved = [n for n in casemap["nodes"] if n["zone"]["rule"] == "role"]
         if moved:
             lines.append(f"Host Scope Role set the zone of {len(moved)} nodes: " +
-                         ", ".join(f"{n['label']} ({n['zone']['name']}, row {n['zone']['scope']['row']})"
-                                   for n in moved))
+                         report_text.some((f"{n['label']} ({n['zone']['name']}, row {n['zone']['scope']['row']})"
+                                           for n in moved), where="each card's panel says"))
+        for n in casemap["nodes"]:
+            if n["zone"].get("differs"):
+                z = n["zone"]
+                lines.append(f"! {n['label']}: Host Scope row {z['scope']['row']} says {z['scope']['role']}, but "
+                             f"{z['vm']['file']} : {z['vm']['row']} lists it as an Azure VM; drawn by the Role")
+        with_host = [n for n in casemap["nodes"] if n["zone"]["rule"] == "with-host"]
+        if with_host:
+            label = {n["id"]: n["label"] for n in casemap["nodes"]}
+            lines.append(f"{len(with_host)} account{' sits' if len(with_host) == 1 else 's sit'} with "
+                         f"{'its' if len(with_host) == 1 else 'their'} host: " +
+                         report_text.some((f"{n['label']} ({n['zone']['name']}, with {label[n['zone']['host']]})"
+                                           for n in with_host), where="each card's panel says"))
+        for s in (lists.get("host_scope") or {}).get("role_unclear", []):
+            lines.append(f"! Host Scope row {s['row']}: the Role says both on-prem and cloud, so it sets no place: "
+                         f"{s['host']}, {s['role']}")
     scope = lists.get("host_scope")
     if scope:
         hosts = [n for n in casemap["nodes"] if n.get("scope")]
         touched = {e[end] for e in casemap.get("edges", []) for end in ("from", "to")}
         lines.append(f"read {scope['rows']} Host Scope rows from {scope['file']}: {len(hosts)} hosts, "
                      f"{sum(1 for n in hosts if n['id'] not in touched)} with no edge")
-        for s in scope["not_drawn"]:
-            lines.append(f"Host Scope row {s['row']} not drawn ({s['reason']}): {s['value']}")
+        for reason in ("no host", "repeated host", "tenant row"):
+            left = [s for s in scope["not_drawn"] if s["reason"] == reason]
+            mark = "" if reason == "tenant row" else report_text.PROBLEM
+            lines += [f"{mark}Host Scope row {s['row']} not drawn ({reason}): {s['value']}"
+                      for s in left[:report_text.SHOWN]]
+            if left[report_text.SHOWN:]:
+                lines.append(f"{mark}and {len(left) - report_text.SHOWN} more Host Scope rows not drawn ({reason}; "
+                             "casemap.json, lists.host_scope.not_drawn)")
         covered = [n for n in casemap["nodes"] if n.get("coverage")]
         bad = scope.get("unparsed") or []
         if covered or bad:
-            window = scope.get("window")
-            if window:
-                lines.append(f"case window {window['first']} to {window['last']} (the timeline's span)")
-            else:
-                lines.append("no case window: the timeline has no time to compare")
             lines.append("coverage of " + str(len(covered)) + " hosts: " +
                          tally(n["coverage"]["completeness"] for n in covered))
-            for u in bad:
-                lines.append(f"Host Scope row {u['row']}: couldn't parse {u['column']}: {u['value']}")
+            for u in bad[:report_text.SHOWN]:
+                lines.append(f"! Host Scope row {u['row']}: couldn't parse {u['column']}: {u['value']}")
+            if bad[report_text.SHOWN:]:
+                lines.append(f"! and {len(bad) - report_text.SHOWN} more Host Scope cells that couldn't be parsed "
+                             "(casemap.json, lists.host_scope.unparsed)")
+        unread = scope.get("unread_times") or []
+        for u in unread[:report_text.SHOWN]:
+            lines.append(f"! Host Scope row {u['row']}: {u['column']} isn't a time CaseMAP reads: {u['value']}")
+        if unread[report_text.SHOWN:]:
+            lines.append(f"! and {len(unread) - report_text.SHOWN} more Host Scope times CaseMAP doesn't read, so dwell "
+                         "is unchecked against them (casemap.json, lists.host_scope.unread_times)")
     iocs = lists.get("ioc_list")
     if iocs:
         badged = [n for n in casemap["nodes"] if n.get("iocs")]
         used = {b["row"] for n in badged for b in n["iocs"]}
         lines.append(f"read {iocs['rows']} IOC List rows from {iocs['file']}: {len(used)} rows badge "
                      f"{len(badged)} nodes")
-        by_type = [s["type"] or "(no type)" for s in iocs["not_drawn"] if s["reason"] == "type not drawn"]
-        if by_type:
-            lines.append(f"IOC List rows not drawn (their type isn't drawn): {len(by_type)} ({tally(by_type)})")
-        for s in iocs["not_drawn"]:
-            if s["reason"] != "type not drawn":
-                lines.append(f"IOC List row {s['row']} not drawn ({s['reason']}): {s['type']} {s['indicator']}")
+        lines += ioc_lines(iocs["entries"], used)
+    return lines
+
+
+def ioc_lines(entries, badged):
+    """Where the timeline names each IOC List entry: the ones it names, with their rows and Hosts, then the others.
+    badged: the IOC List rows that badge a card."""
+    lines = []
+    blank = [e["row"] for e in entries if not e["indicator"]]
+    if blank:
+        lines.append(f"IOC List {report_text.rows_text(blank)}: no indicator, not used")
+    entries = [e for e in entries if e["indicator"]]
+    where = "casemap.json, lists.ioc_list.entries"
+
+    def listed(group, text):
+        lines.extend(f"    row {e['row']}: {e['type']} {e['indicator']}{text(e)}" for e in group[:report_text.SHOWN])
+        if group[report_text.SHOWN:]:
+            lines.append(f"    and {len(group) - report_text.SHOWN:,} more ({where})")
+
+    def places(e):
+        t = e["timeline"]
+        rows = sorted(n for host in t["hosts"] for n in host["rows"])
+        on = [host["name"] or "no Host" for host in t["hosts"]]
+        return (", timeline " + report_text.rows_text(rows, t["count"]) + ", on " +
+                report_text.some(on, shown=3) + (", shown on its card" if e["row"] in badged else ""))
+
+    named = [e for e in entries if e["timeline"]["count"]]
+    if named:
+        lines.append(f"  in the timeline's text: {len(named):,} ({tally(e['type'] or '(no type)' for e in named)})")
+        listed(named, places)
+    common = [e for e in named if e["timeline"]["count"] > COMMON_ROWS]
+    if common:
+        lines.append(f"  in more than {COMMON_ROWS} timeline rows, so only the first {COMMON_KEPT} on each host are marked: " +
+                     report_text.some((e["indicator"] for e in common), where=where))
+    short = [e for e in named if e.get("short")]
+    if short:
+        lines.append(f"  fewer than {mentions.SHORT} letters and digits, so counted but marked nowhere: " +
+                     report_text.some((e["indicator"] for e in short), where=where))
+    absent = [e for e in entries if not e["timeline"]["count"]]
+    if absent:
+        lines.append(f"  not in the timeline's text, which doesn't mean not in the evidence: {len(absent):,} "
+                     f"({tally(e['type'] or '(no type)' for e in absent)})")
+        listed(absent, lambda e: ", but it has a card" if e["row"] in badged else "")
     return lines

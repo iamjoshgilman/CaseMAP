@@ -29,6 +29,12 @@
 //   route offered through hidden rows, or ignoring time order, is ranked the same way.
 // - Failures and interrupted sign-ins are no moves: nothing was reached by them. They still count as lines when the
 //   panel says how far the target is from where the search stopped (closest).
+// - An activity line is no move either (#126): it says an Account did something on a Host, not that it logged on there or
+//   came from anywhere. No path, blast radius or "closest" uses one, whichever card it starts from.
+// - Nor is a contact line (#136): a source was recorded at a Host by rows that name no Account and claim no outcome.
+//   contacts() lists the ones into an answer's first Host, for the panel to show beside the steps, never as one.
+//   contacted() lists the ones out of a card (#183), for a panel to say what the card made contact with when a search
+//   from it finds nothing, or beside what it finds. Nothing is searched on from the Hosts they end at.
 // - The search reads only the rows it is given (graph's shown): the viewer passes the rows its filters and time
 //   range draw. query() then says when the only answer runs through hidden rows, or exists only if time order is
 //   ignored, and returns that route for the viewer to offer; it never passes one off as found.
@@ -36,11 +42,14 @@
 // API: graph(map, {hops, shown}) the lines a search may take; reach(graph, start, {untimed, since}) the forward search,
 // every card reached with its earliest arrival (#48's blast radius builds on it); reachable(reach) that set as a
 // list; route(reach, target) the answer's steps; find(graph, start, target) both at once; query(map, start, target,
-// {hops, shown}) the whole answer the panel shows.
+// {hops, shown}) the whole answer the panel shows; contacts(map, route) and contacted(map, start) the contact lines beside one.
 var CaseMapPath = (function () {
   "use strict";
+  // a line's occurrences are read a value at a time (data.js), whichever format the map is in
+  var D = typeof CaseMapData !== "undefined" ? CaseMapData : require("./data.js");
 
   var NO_MOVE = { failure: true, interrupted: true };
+  var NO_MOVE_KIND = { activity: true, contact: true };
   var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
 
   // The occurrences hops fold, as the builder recorded them: { edge id: { occurrence index: true } }
@@ -48,16 +57,22 @@ var CaseMapPath = (function () {
   function folds(map) {
     var out = {};
     (map.hops || []).forEach(function (h) {
-      h.occurrences.forEach(function (o) {
-        (o.folds || []).forEach(function (i, k) { var id = h.edges[k]; if (id != null) (out[id] = out[id] || {})[i] = true; });
-      });
+      for (var j = 0, n = D.count(h); j < n; j++) {
+        (D.folds(h, j) || []).forEach(function (i, k) { var id = h.edges[k]; if (id != null) (out[id] = out[id] || {})[i] = true; });
+      }
     });
     return out;
   }
+  // A line's occurrence i as a search reads it: {time, index, input}. An occurrence without an input (a map written
+  // before inputs) is passed through on nothing.
+  function row(src, i) {
+    var input = D.input(src, i);
+    return { time: D.time(src, i), index: i, input: typeof input === "number" ? input : null };
+  }
 
   // The lines a search may take. opts.hops: Hops on, so each hop is a line and an edge keeps only the rows no hop
-  // folds. opts.shown(line, occurrence, index): false leaves that row out (the viewer: the rows its filters draw);
-  // by default every row. A line with no row left, or that is a failure, is no line.
+  // folds. opts.shown(line, row, index): false leaves that row out (the viewer: the rows its filters draw); row is
+  // {time, index, input}. By default every row. A line with no row left, or that is a failure, is no line.
   // Returns {type: node id -> type, out: node id -> [line], lines: id -> line}, each line
   // {id, from, to, hop, src (the map's edge or hop), occ: [{time, index, input}]} with its rows earliest first.
   // With Hops on, via: Account id -> the hop lines labelled with it, the moves an Account picked as the start makes
@@ -68,13 +83,14 @@ var CaseMapPath = (function () {
     (map.nodes || []).forEach(function (n) { g.type[n.id] = n.type; });
     var folded = opts.hops ? folds(map) : null;
     var add = function (src, hop, skip) {
-      if (NO_MOVE[src.result]) return;
+      if (NO_MOVE[src.result] || NO_MOVE_KIND[src.kind]) return;
       var occ = [];
-      (src.occurrences || []).forEach(function (o, i) {
-        if ((skip && skip[i]) || (opts.shown && !opts.shown(src, o, i))) return;
-        // an occurrence without an input (a map written before inputs) is passed through on nothing
-        occ.push({ time: o.time, index: i, input: typeof o.input === "number" ? o.input : null });
-      });
+      for (var i = 0, n = D.count(src); i < n; i++) {
+        if (skip && skip[i]) continue;
+        var o = row(src, i);
+        if (opts.shown && !opts.shown(src, o, i)) continue;
+        occ.push(o);
+      }
       if (!occ.length) return;
       occ.sort(function (a, b) { return a.time < b.time ? -1 : a.time > b.time ? 1 : a.index - b.index; });
       var line = { id: src.id, from: src.from, to: src.to, hop: hop, src: src, occ: occ };
@@ -231,7 +247,7 @@ var CaseMapPath = (function () {
   // filters: { node: lines }. The panel's "closest" reads it, so a failed try still counts as getting near.
   function toward(map, target, hops) {
     var into = Object.create(null), dist = Object.create(null), queue = [target];
-    var add = function (l) { (into[l.to] = into[l.to] || []).push(l.from); };
+    var add = function (l) { if (!NO_MOVE_KIND[l.kind]) (into[l.to] = into[l.to] || []).push(l.from); };
     (map.edges || []).forEach(add);
     if (hops) (map.hops || []).forEach(add);
     dist[target] = 0;
@@ -282,8 +298,7 @@ var CaseMapPath = (function () {
       var list = [];
       rt.steps.forEach(function (s, i) {
         var src = shown.lines[s.line] ? shown.lines[s.line].src : null;
-        var occ = src && src.occurrences[s.index];
-        if (!src || !opts.shown(src, occ, s.index)) list.push(i);
+        if (!src || !opts.shown(src, row(src, s.index), s.index)) list.push(i);
       });
       return list;
     };
@@ -310,7 +325,47 @@ var CaseMapPath = (function () {
     return out;
   }
 
-  var api = { graph: graph, reach: reach, route: route, find: find, reachable: reachable, toward: toward, into: into, query: query };
+  // The contact lines into a route's first Host, up to the moment the route leaves it (or arrives, when it ends
+  // there): {host, by, list: [{edge, from, first, count, rows (occurrence indexes)}]}, earliest first; null when the
+  // route touches no Host. opts.shown and opts.since as for graph() and query(). They are no part of the route.
+  function contacts(map, rt, opts) {
+    opts = opts || {};
+    var type = Object.create(null), host = null, by = null;
+    (map.nodes || []).forEach(function (n) { type[n.id] = n.type; });
+    rt.steps.forEach(function (s) {
+      if (host === null && type[s.from] === "Host") host = s.from;
+      if (host === null && type[s.to] === "Host") host = s.to;
+      if (host !== null && s.from === host && by === null) by = s.time;
+    });
+    if (host === null) return null;
+    if (by === null) by = rt.steps[rt.steps.length - 1].time;
+    return { host: host, by: by, list: contactLines(map, function (e) { return e.to === host; }, opts, by) };
+  }
+  // The contact lines that pass `mine`, each with the rows opts.shown keeps from opts.since up to `by` (null: no
+  // end): [{edge, from, to, first, count, rows (occurrence indexes)}], earliest first.
+  function contactLines(map, mine, opts, by) {
+    var list = [];
+    (map.edges || []).forEach(function (e) {
+      if (e.kind !== "contact" || !mine(e)) return;
+      var rows = [], first = null;
+      for (var i = 0, n = D.count(e); i < n; i++) {
+        var o = row(e, i);
+        if ((by !== null && o.time > by) || (opts.since && o.time < opts.since) || (opts.shown && !opts.shown(e, o, i))) continue;
+        rows.push(i);
+        if (first === null || o.time < first) first = o.time;
+      }
+      if (rows.length) list.push({ edge: e.id, from: e.from, to: e.to, first: first, count: rows.length, rows: rows });
+    });
+    return list.sort(function (a, b) { return a.first < b.first ? -1 : a.first > b.first ? 1 : a.edge < b.edge ? -1 : 1; });
+  }
+  // What a card only made contact with (#183): the contact lines out of start, as contactLines lists them. They are
+  // no moves, and nothing is searched on from the Hosts they end at: a logon that leaves one later is not joined to
+  // the contact, since contact is no proof of access. The panels say them beside an answer, never as part of one.
+  function contacted(map, start, opts) {
+    return contactLines(map, function (e) { return e.from === start; }, opts || {}, null);
+  }
+
+  var api = { graph: graph, reach: reach, route: route, find: find, reachable: reachable, toward: toward, into: into, query: query, contacts: contacts, contacted: contacted };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   return api;
 })();

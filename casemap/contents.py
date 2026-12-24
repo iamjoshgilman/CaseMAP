@@ -5,8 +5,8 @@ evidence is. This module reads each cited row from its file (the one discover.py
 the case root, its Parsed folder or an evidence folder, one real file and never a guess) and carries it in the map's
 `contents`, exactly as the file holds it: a CSV row as its list of values beside the file's header (the
 csv module's reading of the record, the same numbering as the citations), a JSON record (an item of a JSON
-array, or one JSON Lines record, whose row is its line number, format chosen by discover.json_format rather than
-the suffix) as its fields: each key with its value's
+array, one JSON Lines record, whose row is its line number, or a row of a Log Analytics query response under its
+table's column names, format chosen by discover.json_format rather than the suffix) as its fields: each key with its value's
 JSON type and text, numbers as their literals (see `fields`). Nothing is trimmed, normalised or reordered. The viewer shows the values escaped, never as HTML. A file
 is read only if its real path, links followed, is inside the real case root, outside the output folder, and not
 one of the case's own lists.
@@ -122,7 +122,7 @@ def offered(edges, rows):
                 order.append(key)
 
     for e in edges:
-        if e["layer"] == "story":
+        if e["layer"] == "story" and e["kind"] != "activity":  # an activity line's rows are listed rows, offered next
             offer(e["citations"], PER_EDGE)
     for r in rows:
         offer(r["citations"])
@@ -347,7 +347,16 @@ def read_rows(inputs, file_text, wanted, keep=frozenset(), progress=None, store=
     every row gets the reason it has none. The header is a CSV file's (None for a JSON file, TOO_BIG if it is over
     TOTAL_BYTES); a value is a CSV row's values or a JSON record's fields, kept only for the rows in `keep`. A
     CSV row over its character cap is measured as ROW_BYTES + 1 without being held whole.
-    `store`, when provided, spools each candidate and returns its address instead of keeping its value."""
+    `store`, when provided, spools each candidate and returns its address instead of keeping its value.
+    A file that isn't UTF-8 is read as discover.stray_byte decides: again from its start when it is Windows-1252."""
+    try:
+        return _read_rows(inputs, file_text, wanted, keep, progress, store)
+    except discover.OtherEncoding:
+        pass
+    return _read_rows(inputs, file_text, wanted, keep, progress, store)
+
+
+def _read_rows(inputs, file_text, wanted, keep, progress, store):
     sizes, missing, kept = {}, {}, {}
     path, reason = inputs.resolve(file_text)
     if path is None:
@@ -365,10 +374,13 @@ def read_rows(inputs, file_text, wanted, keep=frozenset(), progress=None, store=
                 return {}, {r: "not readable" for r in wanted}, None, {}
             last = max(wanted)
             with discover.access.open(path, "carry", "rb", progress=progress) as f:
+                decoder = json.JSONDecoder(object_pairs_hook=Pairs, parse_int=Literal,
+                                           parse_float=Literal, parse_constant=Literal)
+                text = None if format == "lines" else jsonstream.text_reader(f)
                 if format == "array":
-                    decoder = json.JSONDecoder(object_pairs_hook=Pairs, parse_int=Literal,
-                                               parse_float=Literal, parse_constant=Literal)
-                    records = enumerate(jsonstream.array_items(jsonstream.text_reader(f), decoder), 1)
+                    records = enumerate(jsonstream.array_items(text, decoder), 1)
+                elif format == "tables":
+                    records = enumerate(jsonstream.TableRows(text, decoder), 1)
                 else:
                     records = enumerate(f, 1)
                 broken = False
@@ -379,8 +391,15 @@ def read_rows(inputs, file_text, wanted, keep=frozenset(), progress=None, store=
                                 try:
                                     value = parse_json(value.removeprefix(b"\xef\xbb\xbf" if n == 1 else b"")
                                                        .decode("utf-8"))
-                                except (ValueError, UnicodeDecodeError, RecursionError):
+                                except UnicodeDecodeError:
+                                    discover.stray_byte(path, "carry")
                                     value = None
+                                except (ValueError, RecursionError):
+                                    value = None
+                            elif format == "tables":
+                                names, row = value
+                                fits = isinstance(row, list) and len(row) == len(names)
+                                value = Pairs(list(zip(names, row))) if fits else None
                             if not isinstance(value, Pairs):
                                 missing[n] = "not a record"
                             else:
@@ -392,8 +411,12 @@ def read_rows(inputs, file_text, wanted, keep=frozenset(), progress=None, store=
                             progress.tick(rows=f"{len(sizes)}/{len(wanted)}")
                         if n >= last:
                             break
+                except discover.OtherEncoding:
+                    raise
                 except (ValueError, RecursionError):
                     # The cited row, or a record before it, could not be decoded. Rows already read stay.
+                    if text is not None and text.damaged:
+                        discover.stray_byte(path, "carry")
                     broken = True
             for r in wanted:
                 if r not in sizes and r not in missing:
@@ -401,6 +424,8 @@ def read_rows(inputs, file_text, wanted, keep=frozenset(), progress=None, store=
         else:
             index = rowindex.Index(path, inputs.out, discover.access)
             with discover.access.open(path, "carry", "rb", progress=progress) as f:
+                if discover.access.encoding_name(path):
+                    index.disable()  # its offsets are a UTF-8 file's: this one is read from its start
                 for start, offset, last in index.groups(wanted):
                     f.seek(offset)
                     for n, begin, raw in byte_records(f, TOTAL_BYTES, ROW_BYTES, wanted | {0}, start):
@@ -425,7 +450,12 @@ def read_rows(inputs, file_text, wanted, keep=frozenset(), progress=None, store=
                     missing[r] = "no such row"
         if rowindex.identity(path) != source_key:
             return {}, {r: "not readable" for r in wanted}, None, {}
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError, csv.Error):
+    except discover.OtherEncoding:
+        raise
+    except UnicodeDecodeError:
+        discover.stray_byte(path, "carry")
+        return {}, {r: "not readable" for r in wanted}, None, {}
+    except (OSError, ValueError, RecursionError, csv.Error):
         return {}, {r: "not readable" for r in wanted}, None, {}
     if progress:
         progress.tick(rows=f"{len(sizes)}/{len(wanted)}")
@@ -525,6 +555,9 @@ def _carry(inputs, edges, rows, spool_path, spool, progress):
         for file in sorted(chosen):
             _, _, hsize, header_offset, kept = measured[file]
             entry = {"file": file}
+            encoding = discover.access.encoding_name(inputs.resolve(file)[0])
+            if encoding:
+                entry["encoding"] = encoding
             if hsize is not None:
                 entry["header"] = restore(header_offset)
             key = "values" if hsize is not None else "fields"

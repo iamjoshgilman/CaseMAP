@@ -9,8 +9,8 @@ database, online or off. The only source is the evidence, read from the Entra si
   anything else (a negative, a fraction, true, text): those records give no ASN.
 - `location.countryOrRegion` (Graph: a two-letter country code), as written, surrounding spaces trimmed.
 
-Only a record the Entra adapter drew counts, so every value cites a record that is on the map. Each value an IP's
-records give is kept with how many records gave it and the first of them (files in path order, records in
+Only a sign-in the Entra adapter drew counts, so every value cites a supporting row. Each value an IP's
+sign-ins give is kept with how many distinct sign-ins gave it and the first supporting row (files in path order, records in
 file order): `node.network`, see `finish`.
 
 The key. An IP whose records give exactly one ASN is keyed by it (`asn:64501`); one whose records give none,
@@ -56,16 +56,25 @@ class Networks:
 
     def __init__(self):
         self.facts = {}  # IP node id -> {"records": n, "asn": {value: [records, cite]}, "country": {...}}
+        self.order = {}  # (IP, field, value) -> supporting input file rank and row
 
-    def note(self, ip_node, asn, country, citation):
-        """One drawn record's ASN and country (asn_of, country_of; None when it gives none)."""
+    def note(self, ip_node, asn, country, citation, count=True, order=None):
+        """One drawn record's ASN and country (asn_of, country_of; None when it gives none).
+
+        order, when supplied, is the supporting input's (file rank, row); deferred drawing must not
+        change which supporting row is first. Calls without it retain their arrival order.
+        """
         f = self.facts.setdefault(ip_node, {"records": 0, "asn": {}, "country": {}})
-        f["records"] += 1
+        f["records"] += int(count)
         for field, value in (("asn", asn), ("country", country)):
             if value is None:
                 continue
             seen = f[field].setdefault(value, [0, citation])
             seen[0] += 1
+            key = ip_node, field, value
+            if order is not None and (key not in self.order or order < self.order[key]):
+                self.order[key] = order
+                seen[1] = citation
 
     def finish(self, nodes, zone_of):
         """Write `network` on each IP node the records named; returns the report (see report_lines).
@@ -129,8 +138,8 @@ def zone_key(node):
 
 def report_lines(nodes):
     rep = report(nodes)
-    if not rep["grouped"] and not any(n["type"] == "IP" and n.get("network") for n in nodes):
-        return []
+    if not rep["grouped"]:
+        return []  # every IP is drawn as itself, which needs no saying
     asn, country = len(rep["groups"]["asn"]), len(rep["groups"]["country"])
     line = f"grouped {rep['grouped']} IPs into {asn + country} networks (by ASN: {asn}, by country: {country})"
     if rep["as_written"]:

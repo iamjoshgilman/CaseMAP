@@ -18,20 +18,28 @@ def interval(source):
     return source
 
 
-def attach(nodes, rows, accepted, target, scope_file, timeline_file, parse_citations, scope_columns=None):
-    """Attach assessments after account merges and lists.add_scope. accepted: usable timeline row numbers.
+SEEN = (("first", "First Seen (UTC)"), ("last", "Last Seen (UTC)"))
+
+
+def attach(nodes, rows, accepted, row_accounts, scope_file, timeline_file, parse_citations, scope_columns=None,
+           local_source=None, read_time=None):
+    """Attach assessments after account merges and lists.add_scope. accepted: the timeline rows that
+    can show activity: usable, naming someone, and not a failed logon (logons.failed).
     scope_columns: {field: header text} for the Host Scope as discovery read it (a node carries its scope row as
-    written), so its Status and First and Last Seen are found under whatever names the file gives them."""
+    written), so its Status and First and Last Seen are found under whatever names the file gives them.
+    read_time: a Host Scope First or Last Seen as `YYYY-MM-DD HH:MM:SS` in UTC, or None when it isn't a time that is
+    read. Returns the cells that hold one that isn't, [{row, column, value}] in row order: lists.host_scope.unread_times.
+    A blank cell says nothing, and is in neither."""
+    unread_times = {}
     activity = {}
     for number, row in enumerate(rows, 1):
         get = lambda col: (row.get(col) or "").strip()  # noqa: E731
-        if number not in accepted or get("Event ID") == "4625" or not timestamp(get("Date/Time (UTC)")):
+        if number not in accepted or not timestamp(get("Date/Time (UTC)")):
             continue
         ids = {"host:" + get("Host")}
-        if get("Source Host"):
+        if get("Source Host") and not (local_source and local_source(get("Source Host"))):
             ids.add("host:" + get("Source Host"))
-        account = "account:" + get("User")
-        ids.add(target.get(account, account))
+        ids.update(row_accounts.get(number, ()))
         cites = [{"tool": get("Artifact"), "file": f, "row": r}
                  for f, r in parse_citations(get("Evidence (file : row)"))]
         for nid in sorted(ids):
@@ -49,10 +57,20 @@ def attach(nodes, rows, accepted, target, scope_file, timeline_file, parse_citat
             status = fields.get("Status", "")
             state = {"touched": "touched", "suspected": "suspected", "clean": "clean", "not seen": "clean"}.get(
                 status.strip().lower(), "unknown")
-            sources.append(interval({"kind": "host_scope", "status": status, "state": state,
-                                     "first": fields.get("First Seen (UTC)", "").strip(),
-                                     "last": fields.get("Last Seen (UTC)", "").strip(),
-                                     "cite": {"tool": "Host Scope", "file": scope_file, "row": node["scope"]["row"]}}))
+            source = {"kind": "host_scope", "status": status, "state": state}
+            unread = []
+            for at, (end, column) in enumerate(SEEN):
+                written = fields.get(column, "").strip()
+                read = (read_time(written) if read_time else None) if written else None
+                source[end] = read or written
+                if written and not read and not timestamp(written):
+                    unread.append(end)
+                    unread_times[node["scope"]["row"], at] = {
+                        "row": node["scope"]["row"], "column": (scope_columns or {}).get(column, column), "value": written}
+            if unread:
+                source["unread"] = unread
+            source["cite"] = {"tool": "Host Scope", "file": scope_file, "row": node["scope"]["row"]}
+            sources.append(interval(source))
         events = activity.get(nid, [])
         if events:
             events.sort(key=lambda e: (e[0], e[1]))
@@ -90,3 +108,4 @@ def attach(nodes, rows, accepted, target, scope_file, timeline_file, parse_citat
     earliest = min(firsts.values(), default=None)
     for nid, first in firsts.items():
         nodes[nid]["compromise"]["patient_zero_candidate"] = first == earliest
+    return [unread_times[key] for key in sorted(unread_times)]
